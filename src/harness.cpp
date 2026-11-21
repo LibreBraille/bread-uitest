@@ -169,6 +169,11 @@ struct Harness {
         } else if (op == "toast") {
             int feedback = 0; unsigned flags = 0; in >> feedback >> flags; std::string text; std::getline(in >> std::ws, text);
             rc = brt_toast(rt, text.c_str(), feedback, flags);
+        } else if (op == "translate") {
+            int speech = 0; std::string id; in >> speech; std::getline(in >> std::ws, id);
+            char text[256];
+            rc = brt_translate(rt, id.c_str(), speech, text, sizeof text);
+            if (rc >= 0) fprintf(stderr, "[harness] translated %s: '%s'\n", id.c_str(), text);
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {

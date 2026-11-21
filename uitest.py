@@ -506,6 +506,8 @@ class Sim:
 #        ('exited', None)             the test app closed the runtime and exited without a fault
 #        ('top', screen)              the SDK test app's screen stack has this screen on top
 #        ('notified', text)           the notification centre showed TEXT (a toast)
+#        ('translated', (speech, id, text))  brt_translate / bread_app_translate gives TEXT
+#        ('translates', id)           ... gives a translation (not the id itself)
 #        ('noevent', seconds)         no runtime event for this long
 #        ('pause', None)              baker's onPause, as when focus moves to the menu
 # Scenarios with app='sdk' run bread-sdk-harness (the Bread SDK, app.h, with a widget root);
@@ -523,6 +525,12 @@ class Sim:
 # Edit fields show as "Label ⣏value ⣹": dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the firmware's field
 # delimiters, a lone dot 8 (⢀) is the editing cursor, and dots 7-8 under a letter mark selected
 # text (entering edit mode selects the whole value, so typing replaces it).
+def sdk_text_ids():
+    """The ids of the Bread SDK's BREAD_TEXT_* macros (scripts/message-ids.py generates them)."""
+    spec = importlib.util.spec_from_file_location('message_ids', HERE / 'scripts' / 'message-ids.py')
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return [key for _, group in module.SDK_IDS for _, key in group]
+
 def animated(text):
     """A wait screen's row: TEXT with the firmware's waiting animation (0 to 3 dots)."""
     return [text + '.' * n for n in range(4)]
@@ -726,6 +734,21 @@ SCENARIOS = {
         ('cmd', 'toast 19 0 Download complete'), ('notified', 'Download complete'),
         ('reject', 'toast 19 4 Unknown flag'),
         ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # Firmware message ids looked up as the firmware resolves labels: braille from "br", speech
+    # preferring "br_tts" (spoken wording); other text and unknown ids come back unchanged.
+    'translate': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('translated', (0, 'Mess_Confirm', 'ok')), ('translated', (1, 'Mess_Confirm', 'ok')),
+        ('translated', (0, 'Mess_USBInsertionFailed', 'usb insertion failed')),
+        ('translated', (1, 'Mess_USBInsertionFailed', 'U S B insertion failed')),
+        ('translated', (0, 'Plain words', 'Plain words')),
+        ('translated', (0, 'Mess_NoSuchMessage', 'Mess_NoSuchMessage')),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # Every BREAD_TEXT_* id in the Bread SDK translates on both firmwares.
+    'sdk-text': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'), *(('translates', key) for key in sdk_text_ids()),
     ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
@@ -967,6 +990,13 @@ def run_scenario(sim, name):
             ok, detail = sim.command(arg)
         elif kind == 'reject':
             ok, detail = sim.command(arg); ok = not ok and detail.startswith('rc=-1')
+        elif kind in ('translated', 'translates'):
+            speech, ident, want = arg if kind == 'translated' else (0, arg, None)
+            ok, detail = sim.command(f'translate {speech} {ident}')
+            got = re.findall(rf"translated {re.escape(ident)}: '(.*)'$", sim.log_text()[sim.mark:], re.M)
+            got = got[-1] if got else None
+            ok = ok and got is not None and (got == want if kind == 'translated' else got not in ('', ident))
+            detail = f'got {got!r}'
         elif kind == 'notified':
             ok, seen = sim.notified(arg); detail = f'notifications {seen}'
         elif kind == 'noevent':

@@ -86,6 +86,12 @@ static int command(BreadApp *app, char *line, int *quit) {
     if (!strcmp(op, "step") && sscanf(line, "%*s %u", &a) == 1) return bread_app_step(app, a, rest(line, 2));
     if (!strcmp(op, "setwait") && sscanf(line, "%*s %u", &a) == 1) return bread_app_set_wait(app, a, rest(line, 2));
     if (!strcmp(op, "toast") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_toast(app, rest(line, 3), (int)a, b);
+    if (!strcmp(op, "translate") && sscanf(line, "%*s %u", &a) == 1) {
+        char text[256]; const char *id = rest(line, 2);
+        int rc = bread_app_translate(app, id, (int)a, text, sizeof text);
+        if (rc >= 0) fprintf(stderr, "[harness] translated %s: '%s'\n", id, text);
+        return rc;
+    }
     if (!strcmp(op, "quit")) { *quit = 1; return 0; }
     return -2;
 }

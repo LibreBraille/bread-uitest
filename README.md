@@ -69,6 +69,8 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `document` | the firmware's document reader over the whole text: paragraph moves (also the thumb keys), top and bottom of file and cursor top and bottom, Exit to the parent, text set only while hidden |
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `wait` | the firmware's wait screen: its message with the waiting animation, spoken when shown, on Enter and when replaced; closed by the app (nothing reported) or by Exit; the percentage and current-step flags; a toast reaching the notification centre |
+| `translate` | firmware message ids looked up for braille and for speech (`br_tts`'s spoken wording), other text and unknown ids unchanged |
+| `sdk-text` | every `BREAD_TEXT_*` id in the Bread SDK translates |
 | `containers` | containers as the firmware has them: one with a parent closed to it by the firmware on Exit (after Exit cancels an edit) and shown again, an askChoice dialog over it, destroy rules, `EXIT` from containers without a parent (the root too) |
 | `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row), the firmware's message ids translated in an app's labels |
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
@@ -103,6 +105,8 @@ Scenarios are lists of steps in `uitest.py`:
 | `('top', screen)` | the SDK test app's screen stack has this screen on top |
 | `('notified', text)` | the notification centre showed a notification with this text (a toast) |
 | `('noevent', seconds)` | no runtime event for this long |
+| `('translated', (speech, id, text))` | `translate SPEECH ID` gives TEXT |
+| `('translates', id)` | `translate 0 ID` gives a translation (not the id itself) |
 | scenario `firmwares={...}` | run only on these firmware versions (others report SKIPPED) |
 | `('pause', None)` | send the app baker's `onPause`, as when focus moves to the menu (there is no menu app here, so a close that goes Home first waits for it) |
 | `('said', text)` / `('said', [texts])` | spoken since the last action: a phrase containing `text` (a list: one per item, in order) |
@@ -143,6 +147,7 @@ progress ID DONE TOTAL          brt_set_progress
 step ID TEXT                    brt_set_step
 close ID                        brt_close_container
 toast FEEDBACK FLAGS TEXT       brt_toast
+translate SPEECH ID             brt_translate (logs "translated ID: 'TEXT'")
 show ID                         brt_show_container
 destroy ID                      brt_destroy_container
 speak TEXT                      brt_speak
@@ -177,6 +182,7 @@ wait SCREEN FLAGS TEXT                     bread_app_wait
 setwait / step SCREEN TEXT                 bread_app_set_wait / bread_app_step
 progress SCREEN DONE TOTAL                 bread_app_progress
 toast FEEDBACK FLAGS TEXT                  bread_app_toast
+translate SPEECH ID                        bread_app_translate
 quit                                       close and exit
 ```
 
@@ -302,6 +308,24 @@ The model also decides whether the UI speaks (see Speech below).
 - **Never a zeroed one**: it parses as "Unknown Model", which has no braille display, so
   nothing is ever drawn.
 
+## Firmware message ids
+
+The firmware translates any label that is one of its message ids (`Mess_Confirm` is "ok"
+in English), for apps too. `scripts/message-ids.py` reads the catalogs from a chroot or,
+read-only over SSH, from a device:
+
+```sh
+scripts/message-ids.py list --fw 2.6.0                  # every id, braille text, spoken text
+scripts/message-ids.py list --device root@HOST --lang en
+scripts/message-ids.py check Mess_Confirm Mess_Done     # in which firmwares, and the English
+scripts/message-ids.py sdk                              # the BREAD_TEXT_* block for app.h
+```
+
+The ids differ between firmware versions (3.1.0 has about 2070, 2.6.0 about 1960), and most
+belong to the firmware's own apps. The Bread SDK carries only a few dozen general ones
+(`SDK_IDS` in the script), each checked to be in both firmwares with the same English;
+the `sdk-text` scenario checks that each one translates.
+
 ## Debugging a firmware service
 
 ```sh
@@ -340,7 +364,7 @@ first frame is the handler itself, so catch the signal in gdb instead.
 | `src/audiostub.c`, `src/injectseq.c`, `src/injectsweep.c` | audio stand-in, key injection, key-code sweeps |
 | `src/include/dbus/dbus-arch-deps.h` | 32-bit ARM D-Bus type definitions |
 | `chroot/` | scripts that run inside the chroot |
-| `scripts/` | setup, toolchain, binfmt, EEPROM, gdb helpers |
+| `scripts/` | setup, toolchain, binfmt, EEPROM, gdb helpers, firmware message ids |
 | `work/` | gitignored: toolchain, chroots, EEPROM, outputs |
 
 ## License
