@@ -6,6 +6,7 @@
 #   PowerManagerService settings backend (crashes without a real EEPROM; not required)
 #   baker               app registration / focus
 #   BrailleTranslator   text -> braille cells
+#   notificationCenter  toasts and system messages, drawn over the current app
 set +e
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin DAEMONIZE_APPS=1
 mkdir -p /run/dbus /var/run/dbus /tmp /run/bread-boot
@@ -30,4 +31,10 @@ have com.humanware.service.audioserver || { setsid audiostub >/tmp/audiostub.log
 have com.humanware.service.powermanager || { setsid PowerManagerService >/tmp/PowerManagerService.log 2>&1 & }
 start baker com.humanware.service.baker
 start BrailleTranslator com.humanware.service.brailletranslator
+start notificationCenter com.humanware.app.notification
+# Without the power manager (2.6's crashes here) the notification centre first waits 30 s for it,
+# dropping what arrives meanwhile: wait until it has given up.
+have com.humanware.service.powermanager ||
+  for i in $(seq 1 90); do grep -q 'waiting for .com.humanware.service.powermanager' /tmp/notificationCenter.log && break; sleep 0.5; done
 echo "[services] READY"
+: > /tmp/services-ready                         # uitest.py waits for this

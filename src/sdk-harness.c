@@ -81,6 +81,11 @@ static int command(BreadApp *app, char *line, int *quit) {
         *out = 0;
         return bread_app_document(app, a, text);
     }
+    if (!strcmp(op, "wait") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_wait(app, a, rest(line, 3), b);
+    if (!strcmp(op, "progress") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_progress(app, a, b, c);
+    if (!strcmp(op, "step") && sscanf(line, "%*s %u", &a) == 1) return bread_app_step(app, a, rest(line, 2));
+    if (!strcmp(op, "setwait") && sscanf(line, "%*s %u", &a) == 1) return bread_app_set_wait(app, a, rest(line, 2));
+    if (!strcmp(op, "toast") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_toast(app, rest(line, 3), (int)a, b);
     if (!strcmp(op, "quit")) { *quit = 1; return 0; }
     return -2;
 }

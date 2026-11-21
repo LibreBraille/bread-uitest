@@ -43,6 +43,7 @@ APP = 'com.humanware.app.terminal'
 CMD_FILE = '/tmp/bread-harness.cmd'                 # inside the chroot
 CELLS = 20
 HARNESS_LOG = '/tmp/uitest-harness.log'
+NOTIFICATION_LOG = '/tmp/notificationCenter.log'      # inside the chroot (services.sh)
 SPEECH_LOG = '/tmp/audiostub.log'                    # inside the chroot: audiostub's [TTS] lines             # inside the chroot
 
 # ---- key encoding (captured from a real 3.1.0 device with dbus-monitor) -----
@@ -209,10 +210,12 @@ class Sim:
             return
         for pid in sudo_pids(self.fw):              # services.sh replaces a stale bus socket
             run(['sudo', 'kill', '-9', str(pid)])
+        ready = self.root / 'tmp/services-ready'    # services.sh is done (it waits for some)
+        run(['sudo', 'rm', '-f', str(ready)])
         self.ns('/services.sh')
         end = time.time() + timeout
         while time.time() < end:
-            if need <= bus_names(self.fw):
+            if need <= bus_names(self.fw) and run(['sudo', 'test', '-e', str(ready)]).returncode == 0:
                 run(['sudo', 'sh', '-c', 'echo "$1" > "$2"', '-', wanted, str(marker)])
                 return
             time.sleep(3)
@@ -271,6 +274,7 @@ class Sim:
         # leave a partial line that the harness's next report is appended to.
         self.mark = len(self.log_text())
         self.speech_mark = len(self.speech_text())
+        self.notify_mark = len(run(['sudo', 'cat', str(self.root / NOTIFICATION_LOG.lstrip('/'))]).stdout)
 
     def speech_text(self):
         return run(['sudo', 'cat', f'{self.root}{SPEECH_LOG}']).stdout
@@ -392,6 +396,26 @@ class Sim:
             time.sleep(0.4)
         return False, seen
 
+    def notified(self, want, timeout=60):
+        """The notification centre showed a notification with text WANT since the last mark (its
+        own display and speech are not captured: its log is). Long timeout: on 2.6 it first waits
+        30 s for com.humanware.service.powermanager, which does not run here, and queues what
+        arrives meanwhile."""
+        log = self.root / NOTIFICATION_LOG.lstrip('/')
+        end = time.time() + timeout; seen = []
+        while time.time() < end:
+            text = run(['sudo', 'cat', str(log)]).stdout[getattr(self, 'notify_mark', 0):]
+            seen = re.findall(r'refreshNotification \S+ \[[^]]*\]: (.*)$', text, re.M)
+            if want in seen:
+                return True, seen
+            time.sleep(0.4)
+        return False, seen
+
+    def no_event(self, seconds):
+        time.sleep(seconds)
+        seen = re.findall(r'event (\w+ container \d+ row \d+ value -?\d+)', self.log_text()[self.mark:])
+        return not seen, seen
+
     def wait_event(self, want, timeout=8):
         """A runtime event the harness logged since the last mark: 'activated C R' (row R in
         container C), or 'exit C' / 'closed C V' / 'answered C R V'."""
@@ -481,6 +505,8 @@ class Sim:
 #                                     'exit C', 'closed C REASON', 'answered C ROW VALUE'
 #        ('exited', None)             the test app closed the runtime and exited without a fault
 #        ('top', screen)              the SDK test app's screen stack has this screen on top
+#        ('notified', text)           the notification centre showed TEXT (a toast)
+#        ('noevent', seconds)         no runtime event for this long
 #        ('pause', None)              baker's onPause, as when focus moves to the menu
 # Scenarios with app='sdk' run bread-sdk-harness (the Bread SDK, app.h, with a widget root);
 # its events use the same lines, with 'back' for BREAD_EVENT_BACK.
@@ -497,6 +523,10 @@ class Sim:
 # Edit fields show as "Label ⣏value ⣹": dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the firmware's field
 # delimiters, a lone dot 8 (⢀) is the editing cursor, and dots 7-8 under a letter mark selected
 # text (entering edit mode selects the whole value, so typing replaces it).
+def animated(text):
+    """A wait screen's row: TEXT with the firmware's waiting animation (0 to 3 dots)."""
+    return [text + '.' * n for n in range(4)]
+
 SCENARIOS = {
     'toggle': dict(toggle_only=True, steps=[
         ('display', 'Test toggle: Off'),
@@ -672,6 +702,31 @@ SCENARIOS = {
         ('display', '⣋irst paragraph line'),
         ('press', 'exit'), ('event', 'closed 50 0'), ('cmd', 'destroy 50'),
     ]),
+    # The firmware's wait screen: its message with the waiting animation, spoken when shown, on
+    # Enter and when replaced; closed by the app (nothing reported) or by Exit (CLOSED); the
+    # percentage and current-step flags; toasts through the notification centre.
+    'wait': dict(toggle_only=False, speaks=True, steps=[
+        ('display', 'First action'),
+        ('cmd', 'wait 60 0 0 Downloading book'), ('cmd', 'show 60'),
+        ('display', animated('Downloading book')), ('said', 'Downloading book'),
+        ('press', 'enter'), ('said', 'Downloading book'),
+        ('cmd', 'setwait 60 Unpacking'), ('display', animated('Unpacking')), ('said', 'Unpacking'),
+        ('cmd', 'close 60'), ('display', 'First action'), ('noevent', 2),
+        ('cmd', 'show 60'), ('display', animated('Unpacking')),
+        ('press', 'exit'), ('event', 'closed 60 0'), ('display', 'First action'), ('cmd', 'destroy 60'),
+        ('cmd', 'wait 61 0 1 Copying'), ('cmd', 'show 61'), ('display', animated('1% Copying')),   # none done yet
+        ('cmd', 'progress 61 3 10'), ('display', animated('30% Copying')), ('said', '30% Copying'),
+        ('cmd', 'close 61'), ('cmd', 'destroy 61'),
+        ('cmd', 'wait 62 0 3 Saving'), ('cmd', 'step 62 Disc 2'), ('cmd', 'progress 62 1 4'),
+        ('cmd', 'show 62'), ('display', animated('Disc 2 25% Saving')),          # the step first
+        ('reject', 'progress 62 5 4'), ('reject', 'progress 62 0 0'), ('reject', 'setwait 0 x'),
+        ('reject', 'wait 63 0 4 Unknown flag'), ('reject', 'wait 63 - 0 No parent'),
+        ('reject', 'close 0'),                                                  # nothing to return to
+        ('press', 'exit'), ('event', 'closed 62 0'), ('cmd', 'destroy 62'),
+        ('cmd', 'toast 19 0 Download complete'), ('notified', 'Download complete'),
+        ('reject', 'toast 19 4 Unknown flag'),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -727,6 +782,10 @@ SCENARIOS = {
         ('cmd', 'question 22 0 0 Leave?|Yes|No'), ('cmd', 'show 22'),
         ('press', 'next'), ('press', 'next'), ('display', 'No'), ('press', 'enter'),
         ('event', 'answered 22 0 0'), ('display', 'First action'),
+        ('cmd', 'question 24 0 0 Mess_ConfirmDeletionQuestion|Mess_Confirm|Mess_Cancel'),
+        ('cmd', 'show 24'), ('display', 'confirm deletion?'),           # the firmware's message ids,
+        ('press', 'next'), ('display', 'ok'), ('press', 'next'), ('display', 'cancel'),   # translated
+        ('press', 'exit'), ('event', 'answered 24 0 0'), ('cmd', 'destroy 24'),
         ('reject', 'message 23 - 0 0 Orphan'),                         # a dialog needs a parent
         ('press', 'enter'), ('event', 'activated 0 1'),
     ]),
@@ -851,6 +910,18 @@ SCENARIOS = {
         ('reject', 'pop 0'),
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),   # it went Home first
     ]),
+    # The SDK's wait screen and toasts, as the APH Chameleon 20: Braille Reader 2.6's notification
+    # centre does not start up as the NLS eReader (a model it does not support).
+    'sdk-wait': dict(toggle_only=False, app='sdk', speaks=True, steps=[
+        ('display', 'First action'),
+        ('cmd', 'wait 80 1 Copying'), ('display', animated('1% Copying')), ('top', 80),
+        ('cmd', 'progress 80 1 2'), ('display', animated('50% Copying')), ('said', '50% Copying'),
+        ('cmd', 'step 80 Disc 2'), ('cmd', 'setwait 80 Saving'), ('display', animated('50% Saving')),
+        ('cmd', 'pop 80'), ('top', 0), ('display', 'First action'), ('noevent', 2),
+        ('cmd', 'wait 81 0 Working'), ('display', animated('Working')),
+        ('press', 'exit'), ('event', 'closed 81 0'), ('top', 0),             # popped
+        ('cmd', 'toast 19 0 Copied'), ('notified', 'Copied'),
+    ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('stress', 30),
@@ -896,6 +967,10 @@ def run_scenario(sim, name):
             ok, detail = sim.command(arg)
         elif kind == 'reject':
             ok, detail = sim.command(arg); ok = not ok and detail.startswith('rc=-1')
+        elif kind == 'notified':
+            ok, seen = sim.notified(arg); detail = f'notifications {seen}'
+        elif kind == 'noevent':
+            ok, seen = sim.no_event(arg); detail = f'events {seen}'
         elif kind == 'sleep':
             time.sleep(arg); ok, detail = True, ''
         elif kind == 'noreport':

@@ -150,6 +150,25 @@ struct Harness {
         } else if (op == "setdocument") {
             uint32_t id; in >> id; std::string text; std::getline(in >> std::ws, text);
             rc = brt_set_document(rt, id, unescape(text).c_str());
+        } else if (op == "wait") {
+            uint32_t id; std::string parent; unsigned flags = 0; in >> id >> parent >> flags;
+            std::string text; std::getline(in >> std::ws, text);
+            rc = brt_create_wait(rt, id, parent_of(parent), text.c_str(), flags);
+        } else if (op == "setwait") {
+            uint32_t id; in >> id; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_set_wait(rt, id, text.c_str());
+        } else if (op == "progress") {
+            uint32_t id; unsigned done = 0, total = 0; in >> id >> done >> total;
+            rc = brt_set_progress(rt, id, done, total);
+        } else if (op == "step") {
+            uint32_t id; in >> id; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_set_step(rt, id, text.c_str());
+        } else if (op == "close") {
+            uint32_t id; in >> id;
+            rc = brt_close_container(rt, id);
+        } else if (op == "toast") {
+            int feedback = 0; unsigned flags = 0; in >> feedback >> flags; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_toast(rt, text.c_str(), feedback, flags);
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {

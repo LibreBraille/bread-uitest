@@ -68,9 +68,11 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `status-diff` | 3.1.0 only: `DiffPrompt` status rows speak and show only the words from the first change |
 | `document` | the firmware's document reader over the whole text: paragraph moves (also the thumb keys), top and bottom of file and cursor top and bottom, Exit to the parent, text set only while hidden |
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
+| `wait` | the firmware's wait screen: its message with the waiting animation, spoken when shown, on Enter and when replaced; closed by the app (nothing reported) or by Exit; the percentage and current-step flags; a toast reaching the notification centre |
 | `containers` | containers as the firmware has them: one with a parent closed to it by the firmware on Exit (after Exit cancels an edit) and shown again, an askChoice dialog over it, destroy rules, `EXIT` from containers without a parent (the root too) |
-| `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
+| `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row), the firmware's message ids translated in an app's labels |
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
+| `sdk-wait` | the SDK's wait screen (progress, step, message, popped by the app, closed by Exit) and toast, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent |
@@ -99,6 +101,8 @@ Scenarios are lists of steps in `uitest.py`:
 | `('event', 'KIND S ...')` | a runtime event: `activated S ROW`, `back S`, `closed S REASON`, `answered S ROW VALUE` |
 | `('exited', None)` | the test app closed the runtime and exited without a fault |
 | `('top', screen)` | the SDK test app's screen stack has this screen on top |
+| `('notified', text)` | the notification centre showed a notification with this text (a toast) |
+| `('noevent', seconds)` | no runtime event for this long |
 | scenario `firmwares={...}` | run only on these firmware versions (others report SKIPPED) |
 | `('pause', None)` | send the app baker's `onPause`, as when focus moves to the menu (there is no menu app here, so a close that goes Home first waits for it) |
 | `('said', text)` / `('said', [texts])` | spoken since the last action: a phrase containing `text` (a list: one per item, in order) |
@@ -133,6 +137,12 @@ question ID PARENT FEEDBACK QUESTION|YES|NO    brt_create_question
 askchoice ID PARENT INITIAL NAME|ID=LABEL;...  brt_create_ask_choice
 document ID PARENT NAME|TEXT    brt_create_document (\\n in TEXT: a line break)
 setdocument ID TEXT             brt_set_document
+wait ID PARENT FLAGS TEXT       brt_create_wait (FLAGS 1: percentage, 2: current step)
+setwait ID TEXT                 brt_set_wait
+progress ID DONE TOTAL          brt_set_progress
+step ID TEXT                    brt_set_step
+close ID                        brt_close_container
+toast FEEDBACK FLAGS TEXT       brt_toast
 show ID                         brt_show_container
 destroy ID                      brt_destroy_container
 speak TEXT                      brt_speak
@@ -163,6 +173,10 @@ pop SCREEN                                 bread_app_pop
 status SCREEN ID FLAGS TEXT                bread_app_add_status
 setstatus SCREEN ID ANNOUNCE TEXT          bread_app_set_status
 document SCREEN TEXT                       bread_app_document
+wait SCREEN FLAGS TEXT                     bread_app_wait
+setwait / step SCREEN TEXT                 bread_app_set_wait / bread_app_step
+progress SCREEN DONE TOTAL                 bread_app_progress
+toast FEEDBACK FLAGS TEXT                  bread_app_toast
 quit                                       close and exit
 ```
 
@@ -177,7 +191,14 @@ replaces it.
 ## How it works
 
 - **Services** (`chroot/services.sh`): the system D-Bus, `baker` (app registration and
-  focus), `BrailleTranslator` and `PowerManagerService`. Also `audiostub`, a stand-in for
+  focus), `BrailleTranslator`, `PowerManagerService` and `notificationCenter`
+  (`com.humanware.app.notification`, which shows toasts over the current app; its own
+  display and speech are not captured, so tests read its log). 2.6's power manager crashes
+  here, and its notification centre then waits 30 s for it at start-up, dropping what arrives
+  meanwhile: the script waits that out, and `uitest.py` waits for the script to finish
+  (`/tmp/services-ready`). Braille Reader 2.6's notification centre also did not get past
+  its start-up here as the NLS eReader (a model 2.6 does not support), so toast checks run as
+  the Chameleon (`speaks=True`). Also `audiostub`, a stand-in for
   `com.humanware.service.audioserver`: the UI's refresh path asks it `hasActiveOutput`
   and `isStreaming` and gives up drawing if nobody answers. It is also the speech log
   (below). The script also copies the English message catalogs to `/tmp/localization`, where
