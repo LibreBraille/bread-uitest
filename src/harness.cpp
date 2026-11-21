@@ -1,0 +1,170 @@
+/* bread-app-runtime test app. Runs INSIDE a firmware chroot under qemu-user against
+ * the real libs + live baker.
+ *   argv[1] library_directory (default /usr/lib)
+ *   argv[2] app name          (default com.humanware.app.terminal)
+ *   argv[3] activity id (>0)   (default 1)
+ *   argv[4] service name       (default com.humanware.app.terminal)
+ * env BREAD_TOGGLE_ONLY=1  -> only the toggle row (id 10); else rows 1,2 + toggle 10
+ * env BREAD_POLL_SECONDS=N -> keep polling for N seconds (default 1)
+ * env BREAD_CMD_FILE=path  -> live-update commands, one per line, appended while running
+ *                             (default /tmp/bread-harness.cmd):
+ *     label ROW TEXT             brt_set_label
+ *     rows ID=TEXT;ID=TEXT...    brt_set_rows
+ *     toggle ID INITIAL LABEL|ON|OFF   brt_add_toggle
+ *     set ID STATE               brt_set_toggle
+ *     stress SECONDS             relabel row 0 every poll and rebuild rows every 10th
+ * Output lines the UI tests parse:
+ *     [harness] @T *** brt_poll: activated row N ***
+ *     [harness] @T *** toggle ID state A -> B ***
+ *     [harness] cmd <line> rc=N [ERR=...]
+ */
+#include "native_runtime.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <unistd.h>
+#include <sys/time.h>
+static double now_s() { struct timeval t; gettimeofday(&t, nullptr); return t.tv_sec + t.tv_usec / 1e6; }
+
+static int chk(const char *what, int rc) {
+    if (rc < 0) std::fprintf(stderr, "[harness] %-28s rc=%d ERR=%s\n", what, rc, brt_error());
+    else        std::fprintf(stderr, "[harness] %-28s rc=%d\n", what, rc);
+    return rc;
+}
+
+struct Harness {
+    BrtRuntime *rt;
+    std::map<uint32_t, int> toggles;           // id -> last reported state
+    std::vector<std::string> owned;            // label storage for brt_set_rows
+    double stress_until = 0; unsigned stress_n = 0;
+
+    int set_rows(const std::vector<std::pair<uint32_t, std::string>> &rows) {
+        std::vector<BrtRow> c; owned.clear();
+        for (auto &r : rows) owned.push_back(r.second);
+        for (size_t i = 0; i < rows.size(); ++i) c.push_back({rows[i].first, owned[i].c_str()});
+        int rc = brt_set_rows(rt, c.data(), c.size());
+        if (rc >= 0) toggles.clear();
+        return rc;
+    }
+    void command(const std::string &line) {
+        std::istringstream in(line); std::string op; in >> op;
+        int rc = -2;
+        if (op == "label") {
+            size_t row; in >> row; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_set_label(rt, row, text.c_str());
+        } else if (op == "rows") {
+            std::string spec; std::getline(in >> std::ws, spec);
+            std::vector<std::pair<uint32_t, std::string>> rows;
+            std::istringstream items(spec); std::string item;
+            while (std::getline(items, item, ';')) {
+                auto eq = item.find('=');
+                if (eq != std::string::npos) rows.emplace_back(std::stoul(item.substr(0, eq)), item.substr(eq + 1));
+            }
+            rc = set_rows(rows);
+        } else if (op == "toggle") {
+            uint32_t id; int initial; in >> id >> initial; std::string spec; std::getline(in >> std::ws, spec);
+            std::string parts[3]; std::istringstream ps(spec);
+            for (auto &p : parts) std::getline(ps, p, '|');
+            rc = brt_add_toggle(rt, id, parts[0].c_str(), parts[1].c_str(), parts[2].c_str(), initial);
+            if (rc >= 0) toggles[id] = -1;
+        } else if (op == "set") {
+            uint32_t id; int state; in >> id >> state;
+            rc = brt_set_toggle(rt, id, state);
+        } else if (op == "stress") {
+            double seconds = 0; in >> seconds; stress_until = now_s() + seconds; stress_n = 0; rc = 0;
+        }
+        if (rc == -2) std::fprintf(stderr, "[harness] cmd %s rc=-2 ERR=unknown command\n", line.c_str());
+        else if (rc < 0) std::fprintf(stderr, "[harness] cmd %s rc=%d ERR=%s\n", line.c_str(), rc, brt_error());
+        else std::fprintf(stderr, "[harness] cmd %s rc=%d\n", line.c_str(), rc);
+    }
+    void stress_step() {
+        if (!stress_until) return;
+        if (now_s() > stress_until) {
+            stress_until = 0;
+            std::fprintf(stderr, "[harness] stress done after %u updates\n", stress_n);
+            return;
+        }
+        ++stress_n;
+        int rc;
+        if (stress_n % 10 == 0) {
+            rc = set_rows({{1, "Stress one " + std::to_string(stress_n)},
+                           {2, "Stress two"}, {3, "Stress three"}});
+            if (rc >= 0) rc = brt_add_toggle(rt, 10, "Test toggle", "On", "Off", 0), toggles[10] = -1;
+        } else {
+            std::string text = "Count " + std::to_string(stress_n);
+            rc = brt_set_label(rt, 0, text.c_str());
+        }
+        if (rc < 0) std::fprintf(stderr, "[harness] stress update %u rc=%d ERR=%s\n", stress_n, rc, brt_error());
+    }
+    void report_toggles() {
+        for (auto &t : toggles) {
+            int s = brt_toggle_state(rt, t.first);
+            if (s < 0) continue;                 // queued: not applied yet
+            if (t.second >= 0 && s != t.second)
+                std::fprintf(stderr, "[harness] @%.3f *** toggle %u state %d -> %d ***\n", now_s(), t.first, t.second, s);
+            t.second = s;
+        }
+    }
+};
+
+int main(int argc, char **argv) {
+    const char *libdir  = argc > 1 ? argv[1] : "/usr/lib";
+    const char *name    = argc > 2 ? argv[2] : "com.humanware.app.terminal";
+    int activity        = argc > 3 ? std::atoi(argv[3]) : 1;
+    const char *service = argc > 4 ? argv[4] : "com.humanware.app.terminal";
+    const char *only    = std::getenv("BREAD_TOGGLE_ONLY");
+    const char *secs    = std::getenv("BREAD_POLL_SECONDS");
+    const char *cmdfile = std::getenv("BREAD_CMD_FILE");
+    if (!cmdfile) cmdfile = "/tmp/bread-harness.cmd";
+    int poll_seconds    = secs ? std::atoi(secs) : 1;
+
+    std::fprintf(stderr, "[harness] brt_probe(%s)\n", libdir);
+    const char *prof = brt_probe(libdir);
+    if (!prof) { std::fprintf(stderr, "[harness] probe FAILED: %s\n", brt_error()); return 2; }
+    std::fprintf(stderr, "[harness] profile = %s\n", prof);
+
+    std::fprintf(stderr, "[harness] brt_open(%s, activity=%d)\n", name, activity);
+    Harness h{brt_open(libdir, name, activity)};
+    if (!h.rt) { std::fprintf(stderr, "[harness] brt_open FAILED: %s\n", brt_error()); return 3; }
+    std::fprintf(stderr, "[harness] brt_open OK\n");
+
+    if (only && !std::strcmp(only, "1")) chk("brt_set_rows(0)", h.set_rows({}));
+    else chk("brt_set_rows(2)", h.set_rows({{1, "First action"}, {2, "Second action"}}));
+    chk("brt_add_toggle(id=10)", brt_add_toggle(h.rt, 10, "Test toggle", "On", "Off", 0));
+    h.toggles[10] = -1;
+    chk("brt_claim_name", brt_claim_name(h.rt, service));
+    chk("brt_start", brt_start(h.rt));
+    h.report_toggles();
+
+    FILE *cmds = std::fopen(cmdfile, "w");   // truncate stale commands, then follow appends
+    if (cmds) { std::fclose(cmds); cmds = std::fopen(cmdfile, "r"); }
+    std::string partial;
+
+    std::fprintf(stderr, "[harness] polling for %d s (inject keys now) ...\n", poll_seconds);
+    for (int i = 0; i < poll_seconds * 10; ++i) {
+        uint32_t row = 0; int r = brt_poll(h.rt, 100, &row);
+        if (r == 1) std::fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u ***\n", now_s(), row);
+        else if (r < 0) std::fprintf(stderr, "[harness] poll err: %s\n", brt_error());
+        if (cmds) {
+            char buf[512]; clearerr(cmds);
+            while (std::fgets(buf, sizeof buf, cmds)) {
+                partial += buf;
+                if (partial.back() != '\n') continue;
+                partial.pop_back();
+                if (!partial.empty()) h.command(partial);
+                partial.clear();
+            }
+        }
+        h.stress_step();
+        h.report_toggles();
+    }
+    if (cmds) std::fclose(cmds);
+    std::fprintf(stderr, "[harness] brt_close\n");
+    brt_close(h.rt);
+    std::fprintf(stderr, "[harness] DONE\n");
+    return 0;
+}

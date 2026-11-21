@@ -1,0 +1,185 @@
+# bread-uitest
+
+UI tests for cellshock's **bread-app-runtime** on real NLS eReader / Braille Reader
+firmware, without a device. The firmware's own services and UI libraries run under
+**qemu user-mode emulation** in a chroot of a decrypted root filesystem. Tests send
+keys the way the firmware's input service does, and read the braille display back as
+text.
+
+This is not a full-system simulator: there is no emulated board, kernel or boot. Only
+the userland pieces the UI needs run, on the host kernel. That makes it quick to set
+up, but anything that depends on hardware or on the firmware's kernel is out of scope.
+
+Tested with firmware 3.1.0 (NLS eReader) and 2.6.0 (Braille Reader) on an aarch64
+Linux host. x86_64 hosts should work (the toolchain script handles both), but haven't
+been tried yet.
+
+## Requirements
+
+- Linux on aarch64 or x86_64, with sudo
+- `qemu-user-static` (provides `qemu-arm-static`), `util-linux`, `python3`, `curl`, `xz`
+- The host's D-Bus development headers (`libdbus-1-dev` on Debian/Ubuntu, `dbus` on Arch)
+- `gdb` with ARM support, only for debugging firmware services
+- A checkout of **cellshock** (the runtime under test and its activation coordinator)
+- The decrypted root filesystem image (`rootfs.ext2`) of each firmware to test, made
+  with your own tools. Nothing from the firmware is distributed here.
+- Optional: SSH root access to a device, to copy its EEPROM (see below)
+
+## Setup
+
+```sh
+cp local.conf.example local.conf               # set CELLSHOCK (and EEPROM, if any)
+scripts/fetch-toolchain.sh                     # Arm GCC 10.3, checksum-verified
+scripts/register-binfmt.sh                     # run ARM binaries with qemu-arm-static
+scripts/dump-eeprom.sh root@DEVICE             # optional: work/eeprom.bin
+scripts/setup-chroot.sh 3.1.0 /path/to/3.1.0/rootfs.ext2
+scripts/setup-chroot.sh 2.6.0 /path/to/2.6.0/rootfs.ext2
+```
+
+`setup-chroot.sh` extracts the image to `work/chroot/VERSION`. It then installs
+`qemu-arm-static` and cellshock's `bread-boot` with a test activation latch, and builds
+and stages the binaries below. Finally it starts the services once, so they create
+their user profile, and selects computer braille so the display decodes to plain text.
+It leaves nothing mounted.
+
+After changing the runtime or anything in `src/`, run `./build.sh`.
+
+## Running tests
+
+```sh
+./uitest.py                          # every scenario, every configured firmware
+./uitest.py --fw 2.6.0 --scenario live
+./uitest.py --probe next --rows      # press one key; show the display before and after
+./uitest.py --list
+```
+
+Output is one PASS/FAIL line per step; the exit status is non-zero on any failure.
+
+| Scenario | Covers |
+|---|---|
+| `toggle` | toggle row: activation flips state, label follows, activation reported |
+| `rows` | navigation between action rows and a toggle; activating each |
+| `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
+| `stress` | 30 s of continuous relabels and rebuilds under constant key injection |
+
+### Writing scenarios
+
+Scenarios are lists of steps in `uitest.py`:
+
+| Step | Meaning |
+|---|---|
+| `('display', text)` | the display shows `text` (or one of a list) within 10 s |
+| `('stable', text)` | the display stays exactly `text` for 3 s |
+| `('press', key)` | send a key (table below) |
+| `('cmd', line)` | send a live-update command to the test app; it must succeed |
+| `('state', 0/1)` or `('state', (id, 0/1))` | a toggle (default id 10) reached that state |
+| `('activated', id)` | `brt_poll` reported that row |
+| `('stress', seconds)` | continuous updates under key injection; the app must survive |
+
+The test app (`src/harness.cpp`) starts with rows 1 "First action" and 2 "Second
+action" plus toggle 10 "Test toggle" (or only the toggle). It reads commands from
+`/tmp/bread-harness.cmd` in the chroot, on its own thread as the runtime requires:
+
+```
+label ROW TEXT                  brt_set_label
+rows ID=TEXT;ID=TEXT...         brt_set_rows
+toggle ID INITIAL LABEL|ON|OFF  brt_add_toggle
+set ID STATE                    brt_set_toggle
+stress SECONDS                  relabel every poll, rebuild rows every 10th
+```
+
+## How it works
+
+- **Services** (`chroot/services.sh`): the system D-Bus, `baker` (app registration and
+  focus), `BrailleTranslator` and `PowerManagerService`. Also `audiostub`, a stand-in for
+  `com.humanware.service.audioserver`: the UI's refresh path asks it `hasActiveOutput`
+  and `isStreaming` and gives up drawing if nobody answers. It logs `playTTS` text to
+  `/tmp/audiostub.log`, a simple record of speech.
+- **Braille output**: the firmware writes raw cells (one byte per cell, bit n = dot n+1)
+  to `/dev/brailledisplay`. A regular file is bound there, and `braille_decode.py` turns
+  cells back into text using the firmware's own liblouis computer-braille table. Writes
+  accumulate, so the last 20 bytes are the current display.
+- **Keys**: under qemu-user, 32-bit ARM programs can't read the host's evdev devices (the
+  event struct differs in size), so `baker` never sees a keyboard. Keys are injected
+  directly as the D-Bus calls `baker` would make (`src/injectseq.c`).
+
+### Keys
+
+`onKeyEvent(y type, y state, y modifier, u code, y keyboardSource)` on
+`/key_event` (`hwcommon.key_event`), braille keyboard source 1, state 1/0 = down/up.
+Raw keys are `type 0` with the evdev code: dots 1–8 = 497–504, Space = 505. A Space chord
+then arrives as `type 2`, state 255, code `0xF800 | dot bits` (dot n = bit n−1). Keymap
+"DotsN" names count Space as dot 9, so Enter is Dots89.
+
+| Name | Chord | Firmware command |
+|---|---|---|
+| `enter` | Space+dot8 | Enter / Confirm (activates) |
+| `next` | Space+dot4 | NextLine |
+| `prev` | Space+dot1 | PrevLine |
+
+`space+dotsNNN` builds any other Space chord.
+
+### Isolation
+
+Every program in a chroot runs through `bread-ns.sh`, in private mount and network
+namespaces with read-only `/proc` and `/sys` and a private `/dev`. The firmware services
+run as root and expect to control power, LEDs and the like, so they must not see the
+host's writable `/sys` or `/proc`, or its input devices. Nothing they do persists or
+reaches the host. Don't bind-mount host `/dev`, `/proc` or `/sys` into a chroot by hand.
+If an old chroot has such mounts, make them private (`mount --make-rprivate`) before
+unmounting: a shared `/dev/pts` underneath would otherwise propagate the unmount to the
+host.
+
+### EEPROM
+
+The power service and the device-model lookup read the EEPROM
+(`/sys/bus/nvmem/devices/0-00500/nvmem`; 128 bytes, magic `0xBEADCAFE`).
+`scripts/dump-eeprom.sh` copies one from a device into `work/eeprom.bin`. It contains the
+device's serial number: keep it out of git (it is under `work/`). An APH Chameleon 20
+image works on both 3.1.0 and 2.6.0.
+
+- **Real image**: everything works and the power service stays up (on 3.1.0).
+- **None**: still works; the firmware falls back to its default model, and the power
+  service crashes, which the UI doesn't need.
+- **Never a zeroed one**: it parses as "Unknown Model", which has no braille display, so
+  nothing is ever drawn.
+
+## Debugging a firmware service
+
+```sh
+./bread-ns.sh --host-net --eeprom work/eeprom.bin --capture work/out/debug.bin \
+    work/chroot/2.6.0 --shell '/debug-services.sh PowerManagerService 1234' &
+scripts/gdb-attach.sh work/chroot/2.6.0 1234
+```
+
+The named service runs in the foreground under qemu's gdbstub, and the attach script
+stops at its first SIGSEGV. The firmware's own crash handler prints a "backtrace" whose
+first frame is the handler itself, so catch the signal in gdb instead.
+
+## Known firmware and emulation quirks
+
+- `dbus-daemon --fork` dies under qemu-user; `services.sh` runs it with `--nofork` under
+  `setsid`.
+- 2.6.0 `PowerManagerService` segfaults whenever a D-Bus client disconnects. Its
+  client-cleanup handler (`onNameOwnerChanged`) dereferences an optional member (`+0x164`)
+  without the null check every other use of it has. That's a firmware bug, and it doesn't
+  matter here.
+- The firmware logger and the test app share stderr and can interleave mid-line, so
+  `uitest.py` tracks log positions by character offset.
+- `build.sh` stages binaries by copy-then-rename: overwriting a running binary in place
+  corrupts its mapped code.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `uitest.py` | test driver |
+| `bread-ns.sh` | isolated runner for anything inside a chroot |
+| `build.sh` | builds `src/` and stages it into the chroots |
+| `braille_decode.py` | braille cells to text |
+| `src/harness.cpp` | test app on the runtime |
+| `src/audiostub.c`, `src/injectseq.c`, `src/injectsweep.c` | audio stand-in, key injection, key-code sweeps |
+| `src/include/dbus/dbus-arch-deps.h` | 32-bit ARM D-Bus type definitions |
+| `chroot/` | scripts that run inside the chroot |
+| `scripts/` | setup, toolchain, binfmt, EEPROM, gdb helpers |
+| `work/` | gitignored: toolchain, chroots, EEPROM, outputs |

@@ -1,0 +1,17 @@
+# Copy to local.conf (gitignored) and adjust. Plain KEY=VALUE lines only:
+# uitest.py reads this file too, so no shell syntax.
+
+# A cellshock checkout: provides the runtime under test and the activation coordinator.
+CELLSHOCK=/path/to/cellshock
+
+# Firmware versions to test, with optional per-version chroot locations
+# (default work/chroot/VERSION).
+FIRMWARES=3.1.0 2.6.0
+#CHROOT_3_1_0=/path/to/chroot
+#CHROOT_2_6_0=/path/to/chroot
+
+# Your device's EEPROM image (scripts/dump-eeprom.sh). Optional, but recommended.
+#EEPROM=/path/to/bread-uitest/work/eeprom.bin
+
+# Arm GCC location (default work/toolchain/<build for this host>).
+#TOOLCHAIN=/path/to/gcc-arm-10.3-2021.07-HOST-arm-none-linux-gnueabihf

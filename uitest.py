@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Braille-display UI tests for bread-app-runtime widgets on NLS eReader /
+Braille Reader firmware, running under qemu user-mode emulation.
+
+Each run: bring up the firmware services (if not already up), start the test
+harness (bread-harness) as the focused app, then drive it with injected
+hwcommon.key_event onKeyEvent calls and assert on (a) the decoded braille
+display and (b) the harness's toggle-state / activated-row log lines.
+
+Every program in a chroot runs through bread-ns.sh (private mount and network
+namespace, read-only /proc and /sys, private /dev). Configuration: local.conf.
+
+  uitest.py                       # all scenarios, every configured firmware
+  uitest.py --fw 2.6.0 --scenario toggle
+  uitest.py --probe space+dot4    # press one key, print display before/after
+  uitest.py --list
+"""
+import argparse, importlib.util, os, re, subprocess, sys, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+WORK = HERE / 'work'
+OUT = WORK / 'out'
+
+def load_config():
+    """local.conf: the same KEY=VALUE file scripts/lib.sh reads."""
+    conf = {}
+    path = HERE / 'local.conf'
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            conf[key.strip()] = value.strip().strip('"')
+    return conf
+
+CONF = load_config()
+FIRMWARES = CONF.get('FIRMWARES', '3.1.0 2.6.0').split()
+FW = {v: Path(CONF.get(f"CHROOT_{v.replace('.', '_')}", WORK / 'chroot' / v)).resolve() for v in FIRMWARES}
+EEPROM = CONF.get('EEPROM', '')                     # optional; see README
+APP = 'com.humanware.app.terminal'
+CMD_FILE = '/tmp/bread-harness.cmd'                 # inside the chroot
+CELLS = 20
+HARNESS_LOG = '/tmp/uitest-harness.log'             # inside the chroot
+
+# ---- key encoding (captured from a real 3.1.0 device with dbus-monitor) -----
+# onKeyEvent(y type, y state, y modifier, u code, y keyboardSource); braille
+# keyboard source = 1. Raw keys: type 0, evdev code (dot n = 496+n, Space = 505).
+# Space chords: after the raw events, type 2 / state 255 / code 0xF800|dot-bits.
+DOT = {n: 496 + n for n in range(1, 9)}
+SPACE = 505
+SRC = 1
+
+def dot_bits(dots):
+    return sum(1 << (d - 1) for d in dots)
+
+def space_chord(*dots):
+    seq = [f'0:1:{SPACE}'] + [f'0:1:{DOT[d]}' for d in dots]
+    seq += [f'0:0:{DOT[d]}' for d in reversed(dots)]
+    seq += [f'2:255:{0xF800 | dot_bits(dots)}', f'0:0:{SPACE}']
+    return seq
+
+KEYS = {
+    # Verified in the sim: activates a focused toggle (computer braille Enter).
+    'enter': space_chord(8),
+    # From keymaps (NextLine=Dots49, PrevLine=Dots19) and seen in the device capture.
+    'next': space_chord(4),
+    'prev': space_chord(1),
+}
+def key_seq(name):
+    if name in KEYS:
+        return KEYS[name]
+    m = re.fullmatch(r'space\+dots?([1-8]+)', name)
+    if m:
+        return space_chord(*[int(c) for c in m.group(1)])
+    raise SystemExit(f'unknown key {name!r}; known: {", ".join(KEYS)} or space+dotsNNN')
+
+# ---- helpers ------------------------------------------------------------------
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+def ns_argv(fw, capture=None, mode=None):
+    argv = [str(HERE / 'bread-ns.sh')]
+    if EEPROM and capture is not None:              # services and apps read the EEPROM
+        argv += ['--eeprom', EEPROM]
+    if capture is not None:
+        argv += ['--capture', str(capture)]
+    return argv + [str(FW[fw])] + ([mode] if mode else [])
+
+def chroot(fw, *argv):
+    """Run a firmware program to completion (D-Bus tools, injectseq)."""
+    return run(ns_argv(fw, mode='--') + list(argv))
+
+def bus_names(fw):
+    r = chroot(fw, '/usr/bin/dbus-send', '--system', '--print-reply',
+               '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus',
+               'org.freedesktop.DBus.ListNames')
+    return set(re.findall(r'"([^"]+)"', r.stdout))
+
+def sudo_pids(fw, match=None):
+    # /proc/PID/root of root-owned processes needs privileges; ask via sudo.
+    r = run(['sudo', 'python3', '-c', f'''
+import os
+from pathlib import Path
+for p in Path("/proc").iterdir():
+    if not p.name.isdigit(): continue
+    try:
+        if os.readlink(p/"root") != {str(FW[fw])!r}: continue
+        c = (p/"cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="replace")
+    except OSError: continue
+    if {match!r} is None or {match!r} in c: print(p.name)
+'''])
+    return [int(x) for x in r.stdout.split()]
+
+def decoder(fw):
+    os.environ['BRAILLE_TABLES'] = str(FW[fw] / 'usr/share/liblouis/tables')
+    spec = importlib.util.spec_from_file_location(f'bd_{fw}', HERE / 'braille_decode.py')
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+class Sim:
+    def __init__(self, fw):
+        self.fw = fw
+        self.root = FW[fw]
+        if not (self.root / 'usr/bin/qemu-arm-static').exists():
+            raise SystemExit(f'{fw}: no chroot at {self.root} (see scripts/setup-chroot.sh)')
+        OUT.mkdir(parents=True, exist_ok=True)
+        self.cap = OUT / f'capture-{fw}.bin'
+        self.bd = decoder(fw)
+        self.log = self.root / HARNESS_LOG.lstrip('/')
+        self.mark = 0
+
+    # -- environment --
+    def ns(self, command):
+        """Start a shell command in the chroot, detached (services, the harness)."""
+        if not self.cap.exists():
+            self.cap.write_bytes(b''); self.cap.chmod(0o666)
+        return subprocess.Popen(ns_argv(self.fw, self.cap, '--shell') + [command],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+
+    def ensure_services(self, timeout=240):
+        need = {'com.humanware.service.baker', 'com.humanware.service.brailletranslator',
+                'com.humanware.service.audioserver'}
+        if need <= bus_names(self.fw):
+            return
+        for pid in sudo_pids(self.fw):              # services.sh replaces a stale bus socket
+            run(['sudo', 'kill', '-9', str(pid)])
+        self.ns('/services.sh')
+        end = time.time() + timeout
+        while time.time() < end:
+            if need <= bus_names(self.fw):
+                return
+            time.sleep(3)
+        raise RuntimeError(f'{self.fw}: services did not come up')
+
+    def start_harness(self, toggle_only, seconds=600, timeout=180):
+        self.stop_harness()
+        self.cap.write_bytes(b''); self.cap.chmod(0o666)
+        run(['sudo', 'rm', '-f', str(self.log)])
+        env = ('BREAD_TOGGLE_ONLY=1 ' if toggle_only else '') + f'BREAD_POLL_SECONDS={seconds}'
+        self.ns(f'{env} exec /usr/bin/bread-harness /usr/lib {APP} 1 > {HARNESS_LOG} 2>&1')
+        end = time.time() + timeout
+        while time.time() < end:
+            text = self.log_text()
+            if 'polling for' in text:
+                break
+            if 'FAILED' in text or 'ERR=' in text:
+                raise RuntimeError(f'{self.fw}: harness failed:\n{text}')
+            time.sleep(2)
+        else:
+            raise RuntimeError(f'{self.fw}: harness never reached its poll loop')
+        r = chroot(self.fw, '/usr/bin/dbus-send', '--system', '--print-reply', f'--dest={APP}',
+                   '/appFocusManagement', 'hwcommon.appFocusManagement.onResume', 'string:')
+        if r.returncode:
+            raise RuntimeError(f'{self.fw}: onResume failed: {r.stderr.strip()}')
+
+    def stop_harness(self):
+        for pid in sudo_pids(self.fw, 'bread-harness'):
+            run(['sudo', 'kill', '-9', str(pid)])
+
+    # -- observation --
+    def log_text(self):
+        r = run(['sudo', 'cat', str(self.log)])
+        return r.stdout
+
+    def display(self):
+        data = self.cap.read_bytes()
+        if len(data) < CELLS:
+            return None
+        frame = data[(len(data) // CELLS - 1) * CELLS:][:CELLS]
+        return self.bd.decode(frame).rstrip()
+
+    def events(self):
+        """(toggle transitions [(id, from, to)], activated row ids) since the last mark."""
+        text = self.log_text()[self.mark:]
+        states = [tuple(map(int, t)) for t in re.findall(r'toggle (\d+) state (\d) -> (\d)', text)]
+        rows = [int(x) for x in re.findall(r'activated row (\d+)', text)]
+        return states, rows
+
+    def set_mark(self):
+        # A character offset, not a line count: the firmware logs to the same stderr and can
+        # leave a partial line that the harness's next report is appended to.
+        self.mark = len(self.log_text())
+
+    # -- action --
+    def press(self, name):
+        self.set_mark()
+        r = chroot(self.fw, '/usr/bin/injectseq', str(SRC), *key_seq(name))
+        if r.returncode:
+            raise RuntimeError(f'injectseq failed: {r.stderr.strip()}')
+
+    def command(self, line, timeout=20):
+        """Append a live-update command for the harness; wait for its 'cmd ... rc=' ack."""
+        self.set_mark()
+        run(['sudo', 'sh', '-c', f'cat >> {self.root}{CMD_FILE}'], input=line + '\n')
+        end = time.time() + timeout
+        while time.time() < end:
+            for l in self.log_text()[self.mark:].splitlines():
+                m = re.search(r'\] cmd (.*) rc=(-?\d+)(?: ERR=(.*))?$', l)
+                if m and m.group(1) == line:
+                    rc = int(m.group(2))
+                    return rc >= 0, f'rc={rc}' + (f' {m.group(3)}' if m.group(3) else '')
+            time.sleep(0.3)
+        return False, 'no ack from harness'
+
+    def wait_display(self, want, timeout=10):
+        wants = want if isinstance(want, (list, tuple)) else [want]
+        end = time.time() + timeout; got = None
+        while time.time() < end:
+            got = self.display()
+            if got in wants:
+                return True, got
+            time.sleep(0.4)
+        return False, got
+
+    def display_stable(self, want, seconds=3):
+        end = time.time() + seconds
+        while time.time() < end:
+            got = self.display()
+            if got != want:
+                return False, got
+            time.sleep(0.3)
+        return True, want
+
+    def wait_events(self, state=None, row=None, timeout=8):
+        tid, val = state if isinstance(state, tuple) else (10, state)
+        end = time.time() + timeout
+        while time.time() < end:
+            states, rows = self.events()
+            mine = [s for s in states if s[0] == tid]
+            ok = (state is None or (mine and mine[-1][2] == val)) and (row is None or row in rows)
+            if ok:
+                return True, (states, rows)
+            time.sleep(0.4)
+        return False, self.events()
+
+    def stress(self, seconds):
+        """Harness relabels/rebuilds continuously while we inject keys as fast as we can."""
+        ok, detail = self.command(f'stress {seconds}')
+        if not ok:
+            return False, detail
+        keys = ['next', 'next', 'prev', 'enter', 'next', 'prev', 'prev', 'enter']
+        end = time.time() + seconds; n = 0
+        while time.time() < end:
+            self.press(keys[n % len(keys)]); n += 1
+        deadline = time.time() + 60
+        while time.time() < deadline and 'stress done' not in self.log_text():
+            time.sleep(1)
+        log = self.log_text()
+        bad = [w for w in ('Segmentation', 'Aborted', 'terminate called', 'signal 11', 'poll err') if w in log]
+        done = re.search(r'stress done after (\d+) updates', log)
+        alive = APP in bus_names(self.fw)
+        ok = bool(done) and alive and not bad
+        return ok, f'{n} keys, {done.group(1) if done else "?"} updates, alive={alive}, faults={bad}'
+
+# ---- scenarios ----------------------------------------------------------------
+# Steps: ('display', text | [texts])  display shows (one of) this, within 10 s
+#        ('stable', text)             display stays exactly this for 3 s
+#        ('press', key)               inject a key
+#        ('cmd', line)                live-update command to the harness (must ack rc>=0)
+#        ('state', 0|1 | (id, 0|1))   toggle reached this state (id defaults to 10)
+#        ('activated', row_id)        brt_poll reported this row
+#        ('stress', seconds)          harness updates continuously under key injection
+SCENARIOS = {
+    'toggle': dict(toggle_only=True, steps=[
+        ('display', 'Test toggle: Off'),
+        ('press', 'enter'), ('state', 1), ('activated', 10), ('display', 'Test toggle: On'),
+        ('press', 'enter'), ('state', 0), ('activated', 10), ('display', 'Test toggle: Off'),
+    ]),
+    'rows': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('display', 'Second action'),
+        ('press', 'next'), ('display', 'Test toggle: Off'),
+        ('press', 'enter'), ('state', 1), ('display', 'Test toggle: On'),
+        ('press', 'prev'), ('display', 'Second action'),
+        ('press', 'enter'), ('activated', 2),
+        ('press', 'prev'), ('display', 'First action'),
+        ('press', 'enter'), ('activated', 1),
+    ]),
+    'live': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'label 0 Changed first'), ('display', 'Changed first'),       # focused row redraws
+        ('cmd', 'label 1 Changed second'), ('stable', 'Changed first'),      # other row: no redraw
+        ('press', 'next'), ('display', 'Changed second'),
+        ('press', 'next'), ('display', 'Test toggle: Off'),
+        ('cmd', 'set 10 1'), ('state', 1), ('display', 'Test toggle: On'),   # app-set state
+        ('cmd', 'toggle 11 0 Live toggle|Yes|No'),
+        ('press', 'next'), ('display', 'Live toggle: No'),
+        ('press', 'enter'), ('state', (11, 1)), ('activated', 11), ('display', 'Live toggle: Yes'),
+        ('cmd', 'rows 1=Alpha;2=Beta;3=Gamma'), ('display', 'Gamma'),        # cursor 3 clamps to 2
+        ('press', 'prev'), ('display', 'Beta'),
+        ('press', 'enter'), ('activated', 2),
+    ]),
+    'stress': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('stress', 30),
+        ('cmd', 'rows 1=After;2=Stress'), ('display', ['After', 'Stress']),  # still responsive
+        ('press', 'prev'), ('display', 'After'),
+        ('press', 'enter'), ('activated', 1),
+    ]),
+}
+
+def run_scenario(sim, name):
+    sc = SCENARIOS[name]
+    sim.start_harness(sc['toggle_only'])
+    results = []
+    for kind, arg in sc['steps']:
+        if kind == 'press':
+            sim.press(arg); ok, detail = True, ''
+        elif kind == 'display':
+            ok, got = sim.wait_display(arg); detail = f'got {got!r}'
+        elif kind == 'stable':
+            ok, got = sim.display_stable(arg); detail = f'got {got!r}'
+        elif kind == 'cmd':
+            ok, detail = sim.command(arg)
+        elif kind == 'state':
+            ok, ev = sim.wait_events(state=arg); detail = f'toggles {ev[0]}'
+        elif kind == 'activated':
+            ok, ev = sim.wait_events(row=arg); detail = f'rows {ev[1]}'
+        elif kind == 'stress':
+            ok, detail = sim.stress(arg)
+        else:
+            raise ValueError(kind)
+        results.append((f'{kind} {arg}', ok, detail))
+        if not ok:
+            break                      # later steps depend on this one
+    sim.stop_harness()
+    return results
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--fw', default=','.join(FIRMWARES))
+    ap.add_argument('--scenario', default='all')
+    ap.add_argument('--probe', metavar='KEY', help='press KEY once and show display before/after')
+    ap.add_argument('--rows', action='store_true', help='with --probe: two action rows + toggle')
+    ap.add_argument('--list', action='store_true')
+    a = ap.parse_args()
+    if a.list:
+        print('scenarios:', ', '.join(SCENARIOS)); print('keys:', ', '.join(KEYS), '+ space+dotsNNN')
+        return 0
+    fws = a.fw.split(',')
+    if a.probe:
+        for fw in fws:
+            sim = Sim(fw); sim.ensure_services(); sim.start_harness(toggle_only=not a.rows)
+            time.sleep(2); before = sim.display()
+            sim.press(a.probe); time.sleep(2.5)
+            print(f'[{fw}] {a.probe}: {before!r} -> {sim.display()!r}  events={sim.events()}')
+            sim.stop_harness()
+        return 0
+    names = list(SCENARIOS) if a.scenario == 'all' else a.scenario.split(',')
+    failed = 0
+    for fw in fws:
+        sim = Sim(fw); sim.ensure_services()
+        for name in names:
+            for desc, ok, detail in run_scenario(sim, name):
+                print(f'{"PASS" if ok else "FAIL"}  [{fw}] {name:7s} {desc[:40]:40s} {detail}')
+                failed += not ok
+    print(f'\n{failed} failure(s)')
+    return 1 if failed else 0
+
+if __name__ == '__main__':
+    sys.exit(main())

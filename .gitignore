@@ -1,0 +1,5 @@
+# Machine-specific settings
+/local.conf
+# Toolchain, chroots (decrypted firmware), EEPROM images, build outputs, captures
+/work/
+__pycache__/
