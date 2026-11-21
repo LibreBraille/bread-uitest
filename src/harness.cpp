@@ -53,6 +53,7 @@
 #include <string>
 #include <vector>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 static double now_s() { struct timeval t; gettimeofday(&t, nullptr); return t.tv_sec + t.tv_usec / 1e6; }
 
@@ -302,7 +303,7 @@ int main(int argc, char **argv) {
     h.report_toggles();
 
     FILE *cmds = std::fopen(cmdfile, "w");   // truncate stale commands, then follow appends
-    if (cmds) { std::fclose(cmds); cmds = std::fopen(cmdfile, "r"); }
+    if (cmds) { std::fclose(cmds); chmod(cmdfile, 0666); cmds = std::fopen(cmdfile, "r"); }   // the runner appends
     std::string partial;
 
     std::fprintf(stderr, "[harness] polling for %d s (inject keys now) ...\n", poll_seconds);

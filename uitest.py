@@ -10,7 +10,8 @@ display and (b) the harness's toggle-state / activated-row log lines.
 Every program in a chroot runs through bread-ns.sh (private mount and network
 namespace, read-only /proc and /sys, private /dev). Configuration: local.conf.
 
-  uitest.py                       # all scenarios, every configured firmware
+  uitest.py                       # all scenarios, every configured firmware (in parallel)
+  uitest.py --serial              # the firmwares one after the other
   uitest.py --fw 2.6.0 --scenario toggle
   uitest.py --probe space+dot4    # press one key, print display before/after
   uitest.py --list
@@ -43,6 +44,8 @@ APP = 'com.humanware.app.terminal'
 CMD_FILE = '/tmp/bread-harness.cmd'                 # inside the chroot
 CELLS = 20
 HARNESS_LOG = '/tmp/uitest-harness.log'
+INJECT_FIFO = '/tmp/inject.fifo'                    # inside the chroot: injectseq --serve
+INJECT_ACK = '/tmp/inject.ack'
 NOTIFICATION_LOG = '/tmp/notificationCenter.log'      # inside the chroot (services.sh)
 SPEECH_LOG = '/tmp/audiostub.log'                    # inside the chroot: audiostub's [TTS] lines             # inside the chroot
 
@@ -95,11 +98,25 @@ def key_seq(name):
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
+def read(path):
+    """A file in a chroot, as text ('' if missing). The services and test apps run as root but
+    leave their logs readable, so no sudo (which costs a process per poll)."""
+    try:
+        return Path(path).read_text(errors='replace')
+    except FileNotFoundError:
+        return ''
+
 # The device model is EEPROM byte 7. The firmware treats every braille model but the NLS eReader
 # (5) as having text-to-speech: Capabilities::hasTTSAvailable() is "model != 5", and without it
 # the UI never speaks. Speech scenarios therefore run as an APH Chameleon 20 (1), another 20-cell
 # braille model, using a copy of the configured EEPROM with only that byte changed.
 SPEAKING_MODEL = 1
+# Braille Reader 2.6 never runs on an NLS eReader (and its notification centre does not start up
+# as one), so on 2.6 every scenario runs as the Chameleon; only 3.1 runs as the configured EEPROM.
+FIRMWARE_MODEL = {'2.6.0': SPEAKING_MODEL}
+
+def scenario_model(fw, sc):
+    return SPEAKING_MODEL if sc.get('speaks') else FIRMWARE_MODEL.get(fw)
 
 # Cellshock's nls-speech package adds speech to the NLS eReader: bread-app-run preloads its
 # adapter into Bread apps, and the adapter sends what the UI says to the nls-audio worker's
@@ -121,7 +138,8 @@ def eeprom_for(model):
     data[7] = model
     out = HERE / 'work' / f'eeprom-model{model}.bin'
     if not out.exists() or out.read_bytes() != data:
-        out.write_bytes(bytes(data))
+        tmp = out.with_suffix(f'.{os.getpid()}')   # the firmwares' runs may write it at once
+        tmp.write_bytes(bytes(data)); os.replace(tmp, out)
     return str(out)
 
 def ns_argv(fw, capture=None, mode=None, eeprom=None):
@@ -205,8 +223,9 @@ class Sim:
         marker = self.root / 'tmp/uitest-services'
         stub = self.root / 'usr/bin/audiostub'
         wanted = f'{self.eeprom or "-"} {stub.stat().st_mtime_ns if stub.exists() else 0}'
-        started = run(['sudo', 'cat', str(marker)]).stdout.strip()
+        started = read(marker).strip()
         if need <= bus_names(self.fw) and started == wanted:
+            self.ensure_injector()
             return
         for pid in sudo_pids(self.fw):              # services.sh replaces a stale bus socket
             run(['sudo', 'kill', '-9', str(pid)])
@@ -215,11 +234,52 @@ class Sim:
         self.ns('/services.sh')
         end = time.time() + timeout
         while time.time() < end:
-            if need <= bus_names(self.fw) and run(['sudo', 'test', '-e', str(ready)]).returncode == 0:
+            if ready.exists() and need <= bus_names(self.fw):
                 run(['sudo', 'sh', '-c', 'echo "$1" > "$2"', '-', wanted, str(marker)])
+                self.ensure_injector()
                 return
-            time.sleep(3)
+            time.sleep(0.5)
         raise RuntimeError(f'{self.fw}: services did not come up')
+
+    def ensure_injector(self):
+        """Keep injectseq --serve running in the chroot: key presses go to it through a FIFO
+        rather than each starting sudo, a namespace and a qemu process. Restarting the services
+        kills it (they share the chroot's processes); it is started again here."""
+        fifo = self.root / INJECT_FIFO.lstrip('/')
+        if getattr(self, 'injector_ok', False) and fifo.exists() and sudo_pids(self.fw, '/usr/bin/injectseq'):
+            return
+        for pid in sudo_pids(self.fw, '/usr/bin/injectseq'):
+            run(['sudo', 'kill', '-9', str(pid)])
+        run(['sudo', 'rm', '-f', str(fifo), str(self.root / INJECT_ACK.lstrip('/'))])
+        self.ns(f'exec /usr/bin/injectseq --serve {INJECT_FIFO} {INJECT_ACK}')
+        end = time.time() + 20
+        while time.time() < end and not fifo.exists():
+            time.sleep(0.1)
+        self.injector_ok = fifo.exists()
+        self.inject_id = 0
+
+    def inject(self, seq):
+        """Send a key sequence and wait until it has been sent (as one-shot injectseq did)."""
+        if getattr(self, 'injector_ok', False):
+            self.inject_id += 1
+            try:
+                fd = os.open(self.root / INJECT_FIFO.lstrip('/'), os.O_WRONLY | os.O_NONBLOCK)
+                try:
+                    os.write(fd, f'{self.inject_id} {SRC} {" ".join(seq)}\n'.encode())
+                finally:
+                    os.close(fd)
+                ack = self.root / INJECT_ACK.lstrip('/')
+                end = time.time() + 10 + 0.05 * len(seq)
+                while time.time() < end:
+                    if f'done {self.inject_id}\n' in read(ack):
+                        return
+                    time.sleep(0.02)
+            except OSError:
+                pass
+            self.injector_ok = False       # fall back below; the next scenario restarts it
+        r = chroot(self.fw, '/usr/bin/injectseq', str(SRC), *seq)
+        if r.returncode:
+            raise RuntimeError(f'injectseq failed: {r.stderr.strip()}')
 
     def start_harness(self, toggle_only, seconds=600, timeout=180):
         self.stop_harness()
@@ -238,7 +298,7 @@ class Sim:
                 break
             if 'FAILED' in text or 'ERR=' in text:
                 raise RuntimeError(f'{self.fw}: harness failed:\n{text}')
-            time.sleep(2)
+            time.sleep(0.25)
         else:
             raise RuntimeError(f'{self.fw}: harness never reached its poll loop')
         r = chroot(self.fw, '/usr/bin/dbus-send', '--system', '--print-reply', f'--dest={APP}',
@@ -252,8 +312,7 @@ class Sim:
 
     # -- observation --
     def log_text(self):
-        r = run(['sudo', 'cat', str(self.log)])
-        return r.stdout
+        return read(self.log)
 
     def display(self):
         data = self.cap.read_bytes()
@@ -274,10 +333,10 @@ class Sim:
         # leave a partial line that the harness's next report is appended to.
         self.mark = len(self.log_text())
         self.speech_mark = len(self.speech_text())
-        self.notify_mark = len(run(['sudo', 'cat', str(self.root / NOTIFICATION_LOG.lstrip('/'))]).stdout)
+        self.notify_mark = len(read(self.root / NOTIFICATION_LOG.lstrip('/')))
 
     def speech_text(self):
-        return run(['sudo', 'cat', f'{self.root}{SPEECH_LOG}']).stdout
+        return read(f'{self.root}{SPEECH_LOG}')
 
     def spoken(self):
         """Phrases the UI sent to the audio server since the last mark, in order."""
@@ -289,7 +348,7 @@ class Sim:
         """Exactly these phrases were spoken since the last mark (and nothing more for SETTLE s)."""
         end = time.time() + timeout
         while time.time() < end and self.spoken() != want:
-            time.sleep(0.4)
+            time.sleep(0.1)
         time.sleep(settle)
         said = self.spoken()
         return said == want, said
@@ -312,15 +371,13 @@ class Sim:
                     i += 1
             if i == len(wants):
                 return True, said
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, said
 
     # -- action --
     def press(self, name):
         self.set_mark()
-        r = chroot(self.fw, '/usr/bin/injectseq', str(SRC), *key_seq(name))
-        if r.returncode:
-            raise RuntimeError(f'injectseq failed: {r.stderr.strip()}')
+        self.inject(key_seq(name))
 
     def type_text(self, text):
         """Type text in computer braille (the chroot's input grade), one injection for all of it."""
@@ -334,14 +391,16 @@ class Sim:
             else:
                 raise ValueError(f'no computer-braille cell for {ch!r}')
         self.set_mark()
-        r = chroot(self.fw, '/usr/bin/injectseq', str(SRC), *seq)
-        if r.returncode:
-            raise RuntimeError(f'injectseq failed: {r.stderr.strip()}')
+        self.inject(seq)
 
     def command(self, line, timeout=20):
         """Append a live-update command for the harness; wait for its 'cmd ... rc=' ack."""
         self.set_mark()
-        run(['sudo', 'sh', '-c', f'cat >> {self.root}{CMD_FILE}'], input=line + '\n')
+        try:                        # the test apps make it writable for the runner
+            with open(f'{self.root}{CMD_FILE}', 'a') as f:
+                f.write(line + '\n')
+        except PermissionError:
+            run(['sudo', 'sh', '-c', f'cat >> {self.root}{CMD_FILE}'], input=line + '\n')
         end = time.time() + timeout
         while time.time() < end:
             for l in self.log_text()[self.mark:].splitlines():
@@ -349,7 +408,7 @@ class Sim:
                 if m and m.group(1) == line:
                     rc = int(m.group(2))
                     return rc >= 0, f'rc={rc}' + (f' {m.group(3)}' if m.group(3) else '')
-            time.sleep(0.3)
+            time.sleep(0.1)
         return False, 'no ack from harness'
 
     def wait_display(self, want, timeout=10):
@@ -359,7 +418,7 @@ class Sim:
             got = self.display()
             if got in wants:
                 return True, got
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, got
 
     def display_stable(self, want, seconds=3):
@@ -368,7 +427,7 @@ class Sim:
             got = self.display()
             if got != want:
                 return False, got
-            time.sleep(0.3)
+            time.sleep(0.1)
         return True, want
 
     def wait_events(self, state=None, row=None, timeout=8):
@@ -380,7 +439,7 @@ class Sim:
             ok = (state is None or (mine and mine[-1][2] == val)) and (row is None or row in rows)
             if ok:
                 return True, (states, rows)
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, self.events()
 
     def wait_value(self, kind, ident, want, timeout=8):
@@ -393,7 +452,7 @@ class Sim:
             seen = re.findall(pattern, self.log_text()[self.mark:])
             if seen and seen[-1] == str(want):
                 return True, seen
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, seen
 
     def notified(self, want, timeout=60):
@@ -404,11 +463,11 @@ class Sim:
         log = self.root / NOTIFICATION_LOG.lstrip('/')
         end = time.time() + timeout; seen = []
         while time.time() < end:
-            text = run(['sudo', 'cat', str(log)]).stdout[getattr(self, 'notify_mark', 0):]
+            text = read(log)[getattr(self, 'notify_mark', 0):]
             seen = re.findall(r'refreshNotification \S+ \[[^]]*\]: (.*)$', text, re.M)
             if want in seen:
                 return True, seen
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, seen
 
     def no_event(self, seconds):
@@ -429,7 +488,7 @@ class Sim:
                              'closed': f'closed {c} {value}'}.get(kind, f'{kind} {c} {row} {value}'))
             if want in seen:
                 return True, seen
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, seen
 
     def pause(self):
@@ -448,7 +507,7 @@ class Sim:
             top = int(tops[-1]) if tops else 0
             if top == want:
                 return True, top
-            time.sleep(0.4)
+            time.sleep(0.1)
         return False, top
 
     def wait_exit(self, timeout=30):
@@ -461,7 +520,7 @@ class Sim:
                 return False, f'faults {bad}'
             if '[harness] DONE' in log and not harness_pids(self.fw):
                 return True, 'closed cleanly'
-            time.sleep(0.5)
+            time.sleep(0.1)
         return False, 'still running'
 
     def stress(self, seconds):
@@ -479,7 +538,7 @@ class Sim:
             self.press('exit')
         deadline = time.time() + 60
         while time.time() < deadline and 'stress done' not in self.log_text():
-            time.sleep(1)
+            time.sleep(0.25)
         log = self.log_text()
         bad = [w for w in ('Segmentation', 'Aborted', 'terminate called', 'signal 11', 'poll err') if w in log]
         done = re.search(r'stress done after (\d+) updates', log)
@@ -507,7 +566,7 @@ class Sim:
 #        ('top', screen)              the SDK test app's screen stack has this screen on top
 #        ('notified', text)           the notification centre showed TEXT (a toast)
 #        ('translated', (speech, id, text))  brt_translate / bread_app_translate gives TEXT
-#        ('translates', id)           ... gives a translation (not the id itself)
+#        ('translates', [id, ...])    each translates (not to itself); one command (SDK app)
 #        ('noevent', seconds)         no runtime event for this long
 #        ('pause', None)              baker's onPause, as when focus moves to the menu
 # Scenarios with app='sdk' run bread-sdk-harness (the Bread SDK, app.h, with a widget root);
@@ -748,7 +807,7 @@ SCENARIOS = {
     ]),
     # Every BREAD_TEXT_* id in the Bread SDK translates on both firmwares.
     'sdk-text': dict(toggle_only=False, app='sdk', steps=[
-        ('display', 'First action'), *(('translates', key) for key in sdk_text_ids()),
+        ('display', 'First action'), ('translates', sdk_text_ids()),
     ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
@@ -893,7 +952,7 @@ SCENARIOS = {
     ]),
     # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
     # so does brt_speak. Cellshock's nls-speech package adds speech (the nls-speech scenario).
-    'silence': dict(toggle_only=False, steps=[
+    'silence': dict(toggle_only=False, firmwares={'3.1.0'}, steps=[
         ('display', 'First action'),
         ('press', 'next'), ('display', 'Second action'), ('silent', 2),
         ('cmd', 'message 7 0 0 0 Saved settings'), ('cmd', 'show 7'), ('display', 'Saved settings'),
@@ -943,7 +1002,7 @@ SCENARIOS = {
         ('cmd', 'pop 80'), ('top', 0), ('display', 'First action'), ('noevent', 2),
         ('cmd', 'wait 81 0 Working'), ('display', animated('Working')),
         ('press', 'exit'), ('event', 'closed 81 0'), ('top', 0),             # popped
-        ('cmd', 'toast 19 0 Copied'), ('notified', 'Copied'),
+        ('cmd', 'toast 19 1 Copied'), ('notified', 'Copied'),   # flushes the app's earlier toasts
     ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
@@ -972,7 +1031,7 @@ def run_scenario(sim, name):
         target = f'/opt/lib/nls-speech/{adapter.name}'
         run(['sudo', 'install', '-D', '-m', '755', str(adapter), f'{sim.root}{target}'])
         sim.preload = target
-    sim.use_model(SPEAKING_MODEL if sc.get('speaks') else None)
+    sim.use_model(scenario_model(sim.fw, sc))
     sim.start_harness(sc['toggle_only'])
     results = []
     for kind, arg in sc['steps']:
@@ -990,13 +1049,17 @@ def run_scenario(sim, name):
             ok, detail = sim.command(arg)
         elif kind == 'reject':
             ok, detail = sim.command(arg); ok = not ok and detail.startswith('rc=-1')
-        elif kind in ('translated', 'translates'):
-            speech, ident, want = arg if kind == 'translated' else (0, arg, None)
+        elif kind == 'translated':
+            speech, ident, want = arg
             ok, detail = sim.command(f'translate {speech} {ident}')
             got = re.findall(rf"translated {re.escape(ident)}: '(.*)'$", sim.log_text()[sim.mark:], re.M)
             got = got[-1] if got else None
-            ok = ok and got is not None and (got == want if kind == 'translated' else got not in ('', ident))
-            detail = f'got {got!r}'
+            ok = ok and got == want; detail = f'got {got!r}'
+        elif kind == 'translates':     # all of them, in one command
+            ok, detail = sim.command(f'translateall 0 {" ".join(arg)}')
+            missing = re.findall(r'untranslated:(.*)$', sim.log_text()[sim.mark:], re.M)
+            ok = ok and missing == ['']
+            detail = f'{len(arg)} ids, untranslated: {missing[-1].split() if missing else "?"}'
         elif kind == 'notified':
             ok, seen = sim.notified(arg); detail = f'notifications {seen}'
         elif kind == 'noevent':
@@ -1048,6 +1111,7 @@ def main():
     ap.add_argument('--probe', metavar='KEY', help='press KEY once and show display before/after')
     ap.add_argument('--rows', action='store_true', help='with --probe: two action rows + toggle')
     ap.add_argument('--list', action='store_true')
+    ap.add_argument('--serial', action='store_true', help='run the firmwares one after the other')
     a = ap.parse_args()
     if a.list:
         print('scenarios:', ', '.join(SCENARIOS)); print('keys:', ', '.join(KEYS), '+ space+dotsNNN')
@@ -1062,13 +1126,35 @@ def main():
             sim.stop_harness()
         return 0
     names = list(SCENARIOS) if a.scenario == 'all' else a.scenario.split(',')
+    if len(fws) > 1 and not a.serial:
+        return run_parallel(fws, names)
     failed = 0
     for fw in fws:
         sim = Sim(fw); sim.ensure_services()
-        for name in names:
+        # Scenarios that run as the same device model together: a model change restarts the
+        # services (and, on 2.6, its notification centre's 30 s start-up).
+        for name in sorted(names, key=lambda n: scenario_model(fw, SCENARIOS[n]) or 0):
             for desc, ok, detail in run_scenario(sim, name):
-                print(f'{"PASS" if ok else "FAIL"}  [{fw}] {name:7s} {desc[:40]:40s} {detail}')
+                print(f'{"PASS" if ok else "FAIL"}  [{fw}] {name:7s} {desc[:40]:40s} {detail}', flush=True)
                 failed += not ok
+    print(f'\n{failed} failure(s)')
+    return 1 if failed else 0
+
+def run_parallel(fws, names):
+    """Each firmware in its own run of this script, at the same time (their chroots, buses and
+    services are separate); their results are printed one firmware after another."""
+    runs = [(fw, subprocess.Popen([sys.executable, __file__, '--fw', fw, '--scenario', ','.join(names)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+            for fw in fws]
+    failed = 0
+    for fw, proc in runs:
+        lines = proc.communicate()[0].rstrip('\n').split('\n')
+        m = re.fullmatch(r'(\d+) failure\(s\)', lines[-1]) if lines else None
+        if m:
+            failed += int(m.group(1)); lines = lines[:-1]
+        else:                           # it stopped early (an exception): show why
+            failed += 1; print(f'[{fw}] run ended without a summary (exit {proc.returncode})')
+        print('\n'.join(l for l in lines if l.strip()), flush=True)
     print(f'\n{failed} failure(s)')
     return 1 if failed else 0
 

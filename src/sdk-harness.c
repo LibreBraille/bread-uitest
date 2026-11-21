@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 static double now_s(void) { struct timeval t; gettimeofday(&t, NULL); return t.tv_sec + t.tv_usec / 1e6; }
 
@@ -86,6 +87,17 @@ static int command(BreadApp *app, char *line, int *quit) {
     if (!strcmp(op, "step") && sscanf(line, "%*s %u", &a) == 1) return bread_app_step(app, a, rest(line, 2));
     if (!strcmp(op, "setwait") && sscanf(line, "%*s %u", &a) == 1) return bread_app_set_wait(app, a, rest(line, 2));
     if (!strcmp(op, "toast") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_toast(app, rest(line, 3), (int)a, b);
+    if (!strcmp(op, "translateall") && sscanf(line, "%*s %u", &a) == 1) {
+        /* Every id (space-separated) must translate to something else; logs the ones that do not. */
+        char missing[4096] = "", text[256];
+        for (char *id = strtok(rest(line, 2), " "); id; id = strtok(NULL, " ")) {
+            int rc = bread_app_translate(app, id, (int)a, text, sizeof text);
+            if (rc < 0) return rc;
+            if (!*text || !strcmp(text, id)) { strncat(missing, " ", sizeof missing - strlen(missing) - 1); strncat(missing, id, sizeof missing - strlen(missing) - 1); }
+        }
+        fprintf(stderr, "[harness] untranslated:%s\n", missing);
+        return 0;
+    }
     if (!strcmp(op, "translate") && sscanf(line, "%*s %u", &a) == 1) {
         char text[256]; const char *id = rest(line, 2);
         int rc = bread_app_translate(app, id, (int)a, text, sizeof text);
@@ -108,9 +120,9 @@ int main(int argc, char **argv) {
     if (!app) { fprintf(stderr, "[harness] bread_app_open FAILED: %s\n", bread_app_error()); return 3; }
     BrtRow initial[] = {{1, "First action"}, {2, "Second action"}};
     if (bread_app_rows(app, 0, initial, 2) < 0) { fprintf(stderr, "[harness] rows FAILED: %s\n", bread_app_error()); return 3; }
-    FILE *cmds = fopen(cmdfile, "w");
-    if (cmds) { fclose(cmds); cmds = fopen(cmdfile, "r"); }
-    char partial[512] = ""; int quit = 0; uint32_t top = 0;
+    FILE *cmds = fopen(cmdfile, "w");     /* truncate stale commands; the test runner appends */
+    if (cmds) { fclose(cmds); chmod(cmdfile, 0666); cmds = fopen(cmdfile, "r"); }
+    char partial[4096] = ""; int quit = 0; uint32_t top = 0;
     fprintf(stderr, "[harness] polling for %d s (inject keys now) ...\n", seconds);
     for (int i = 0; i < seconds * 10 && !quit; ++i) {
         BrtInput input;
@@ -134,7 +146,7 @@ int main(int argc, char **argv) {
                 size_t n = strlen(partial);
                 if (!n || partial[n - 1] != '\n') continue;
                 partial[n - 1] = 0;
-                char copy[512]; snprintf(copy, sizeof copy, "%s", partial);
+                char copy[4096]; snprintf(copy, sizeof copy, "%s", partial);
                 int rc = command(app, copy, &quit);
                 if (rc == -2) fprintf(stderr, "[harness] cmd %s rc=-2 ERR=unknown command\n", partial);
                 else if (rc < 0) fprintf(stderr, "[harness] cmd %s rc=%d ERR=%s\n", partial, rc, bread_app_error());

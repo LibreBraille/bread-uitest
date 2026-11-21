@@ -52,9 +52,14 @@ After changing the runtime or anything in `src/`, run `./build.sh`.
 ./uitest.py --fw 2.6.0 --scenario live
 ./uitest.py --probe next --rows      # press one key; show the display before and after
 ./uitest.py --list
+./uitest.py --serial                 # the firmwares one after the other
 ```
 
-Output is one PASS/FAIL line per step; the exit status is non-zero on any failure.
+Output is one PASS/FAIL line per step; the exit status is non-zero on any failure. The
+firmwares run at the same time, each in its own run of `uitest.py` (their chroots, buses and
+services are separate), and their results print one firmware after the other. Within a
+firmware, scenarios that run as the same device model run together, since a model change
+restarts the services. The whole suite takes about 6 minutes.
 
 | Scenario | Covers |
 |---|---|
@@ -70,14 +75,14 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `wait` | the firmware's wait screen: its message with the waiting animation, spoken when shown, on Enter and when replaced; closed by the app (nothing reported) or by Exit; the percentage and current-step flags; a toast reaching the notification centre |
 | `translate` | firmware message ids looked up for braille and for speech (`br_tts`'s spoken wording), other text and unknown ids unchanged |
-| `sdk-text` | every `BREAD_TEXT_*` id in the Bread SDK translates |
+| `sdk-text` | every `BREAD_TEXT_*` id in the Bread SDK translates (one command for all of them) |
 | `containers` | containers as the firmware has them: one with a parent closed to it by the firmware on Exit (after Exit cancels an edit) and shown again, an askChoice dialog over it, destroy rules, `EXIT` from containers without a parent (the root too) |
 | `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row), the firmware's message ids translated in an app's labels |
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
-| `sdk-wait` | the SDK's wait screen (progress, step, message, popped by the app, closed by Exit) and toast, as a model with text-to-speech |
+| `sdk-wait` | the SDK's wait screen (progress, step, message, popped by the app, closed by Exit) and a toast that flushes the app's earlier ones, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
-| `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent |
+| `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 only |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
 | `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
 
@@ -203,8 +208,8 @@ replaces it.
   here, and its notification centre then waits 30 s for it at start-up, dropping what arrives
   meanwhile: the script waits that out, and `uitest.py` waits for the script to finish
   (`/tmp/services-ready`). Braille Reader 2.6's notification centre also did not get past
-  its start-up here as the NLS eReader (a model 2.6 does not support), so toast checks run as
-  the Chameleon (`speaks=True`). Also `audiostub`, a stand-in for
+  its start-up here as the NLS eReader (a model 2.6 does not support), which is one reason
+  2.6 always runs as the Chameleon (see EEPROM). Also `audiostub`, a stand-in for
   `com.humanware.service.audioserver`: the UI's refresh path asks it `hasActiveOutput`
   and `isStreaming` and gives up drawing if nobody answers. It is also the speech log
   (below). The script also copies the English message catalogs to `/tmp/localization`, where
@@ -216,7 +221,11 @@ replaces it.
   accumulate, so the last 20 bytes are the current display.
 - **Keys**: under qemu-user, 32-bit ARM programs can't read the host's evdev devices (the
   event struct differs in size), so `baker` never sees a keyboard. Keys are injected
-  directly as the D-Bus calls `baker` would make (`src/injectseq.c`).
+  directly as the D-Bus calls `baker` would make (`src/injectseq.c`). `uitest.py` keeps one
+  `injectseq --serve` running in the chroot and sends it each key sequence through a FIFO
+  (`/tmp/inject.fifo`; it acknowledges in `/tmp/inject.ack`), rather than starting sudo, a
+  namespace and a qemu process per press. Logs are read directly (the firmware's and the
+  test apps' are world-readable), and the test apps make their command file writable.
 
 ### Keys
 
@@ -276,7 +285,8 @@ Adapter 0.6-4 says the same as the firmware path except that toggles and text fi
 only their label. Those steps are `gap` steps until nls-speech is fixed.
 
 Scenarios marked `speaks=True` run as an APH Chameleon 20 (model 1, also 20 cells), a
-model with stock speech. They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
+model with stock speech. On 2.6.0 every scenario does: Braille Reader 2.6 never runs on an
+NLS eReader, so only 3.1.0 runs the others as the configured EEPROM's model. They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
 with only byte 7 changed, kept under the ignored `work/` like the original. The services
 restart whenever the model, or the `audiostub` build, changes. Speech scenarios need a configured EEPROM; without
 one they are skipped.
