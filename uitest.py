@@ -294,6 +294,34 @@ class Sim:
             time.sleep(0.4)
         return False, seen
 
+    def wait_event(self, want, timeout=8):
+        """A runtime event the harness logged since the last mark: 'activated S R' (row R on
+        screen S), or 'back S' / 'closed S V' / 'answered S R V'."""
+        end = time.time() + timeout
+        seen = []
+        while time.time() < end:
+            text = self.log_text()[self.mark:]
+            seen = [f'activated {s} {r}' for r, s in re.findall(r'activated row (\d+) on screen (\d+)', text)]
+            for kind, scr, row, value in re.findall(r'event (\w+) screen (\d+) row (\d+) value (-?\d+)', text):
+                seen.append({'back': f'back {scr}', 'closed': f'closed {scr} {value}'}.get(kind, f'{kind} {scr} {row} {value}'))
+            if want in seen:
+                return True, seen
+            time.sleep(0.4)
+        return False, seen
+
+    def wait_exit(self, timeout=30):
+        """The harness left its loop and closed the runtime cleanly."""
+        end = time.time() + timeout
+        while time.time() < end:
+            log = self.log_text()
+            bad = [w for w in ('Segmentation', 'Aborted', 'terminate called', 'signal 11') if w in log]
+            if bad:
+                return False, f'faults {bad}'
+            if '[harness] DONE' in log and not sudo_pids(self.fw, 'bread-harness'):
+                return True, 'closed cleanly'
+            time.sleep(0.5)
+        return False, 'still running'
+
     def stress(self, seconds):
         """Harness relabels/rebuilds continuously while we inject keys as fast as we can."""
         ok, detail = self.command(f'stress {seconds}')
@@ -305,7 +333,8 @@ class Sim:
         end = time.time() + seconds; n = 0
         while time.time() < end:
             self.press(keys[n % len(keys)]); n += 1
-        self.press('exit')
+        for _ in range(4):             # close any question still open (Exit on the root: nothing)
+            self.press('exit')
         deadline = time.time() + 60
         while time.time() < deadline and 'stress done' not in self.log_text():
             time.sleep(1)
@@ -330,6 +359,9 @@ class Sim:
 #        ('reject', line)             live-update command that must fail (rc=-1)
 #        ('noreport', seconds)        no activation reported since the last action, for this long
 #        ('sleep', seconds)           wait
+#        ('event', 'KIND S ...')      runtime event since the last action: 'activated S ROW',
+#                                     'back S', 'closed S REASON', 'answered S ROW VALUE'
+#        ('exited', None)             the test app closed the runtime and exited without a fault
 #        ('display_late', (text, s))  like display, with a longer timeout
 #
 # Edit fields show as "Label ⣏value ⣹": dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the firmware's field
@@ -411,6 +443,62 @@ SCENARIOS = {
         ('press', 'prev'), ('display', 'Alpha'),
         ('press', 'enter'), ('activated', 1),
     ]),
+    # Screen stack: push, events carry the screen, Exit closes (but cancels an edit first),
+    # manual back, stacking order, the target screen, and the root still working afterwards.
+    'screens': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'push 5 0 Settings'), ('cmd', 'rows 51=Alpha;52=Beta'), ('cmd', 'text 60 0 Name|Bob'),
+        ('display', 'Alpha'),
+        ('press', 'next'), ('display', 'Beta'), ('press', 'enter'), ('event', 'activated 5 52'),
+        ('press', 'next'), ('display', 'Name ⣏Bob ⣹'),
+        ('press', 'enter'), ('type', 'al'), ('press', 'exit'),          # cancels the edit only
+        ('display', 'Name ⣏Bob ⣹'), ('noreport', 1),
+        ('press', 'enter'), ('type', 'al'), ('press', 'enter'),
+        ('event', 'activated 5 60'), ('text', (60, 'al')),
+        ('cmd', 'menu 9 0 Sort by|1=Name;2=Date'),                      # a menu over the list
+        ('display', 'Name'), ('press', 'next'), ('press', 'enter'),
+        ('event', 'answered 9 2 1'), ('display', ['Alpha', 'Beta', 'Name ⣏al ⣹']),   # back on screen 5
+        ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'First action'),
+        ('reject', 'rows 1=Gone'),                                      # target closed
+        ('cmd', 'select 0'), ('cmd', 'label 0 Root again'), ('display', 'Root again'),
+        ('cmd', 'push 6 1 Manual'), ('cmd', 'rows 1=Stay'), ('display', 'Stay'),
+        ('press', 'exit'), ('event', 'back 6'), ('stable', 'Stay'),     # the app decides
+        ('cmd', 'pop 6'), ('display', 'Root again'),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    'dialogs': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'message 7 0 0 Saved settings'), ('display', 'Saved settings'),
+        ('press', 'enter'), ('event', 'closed 7 0'), ('display', 'First action'),
+        ('cmd', 'message 8 2000 6 Download failed'), ('display', 'Download failed'),   # error beep
+        ('event', 'closed 8 1'), ('display', 'First action'),          # timed out
+        ('cmd', 'menu 9 1 Sort by|1=Name;2=Date;3=Size'), ('display', 'Date'),
+        ('press', 'next'), ('display', 'Size'), ('press', 'enter'),
+        ('event', 'answered 9 3 2'), ('display', 'First action'),
+        ('cmd', 'menu 10 0 Again|1=One;2=Two'), ('display', 'One'),
+        ('press', 'exit'), ('event', 'closed 10 0'), ('display', 'First action'),
+        ('cmd', 'question 20 0 Delete this book?|Delete|Keep'), ('display', 'Delete this book?'),
+        ('press', 'next'), ('display', 'Delete'), ('press', 'enter'),
+        ('event', 'answered 20 0 1'), ('display', 'First action'),
+        ('cmd', 'question 21 0 Overwrite?|Yes|No'), ('display', 'Overwrite?'),
+        ('press', 'exit'), ('event', 'answered 21 0 0'), ('display', 'First action'),
+        ('cmd', 'question 22 0 Leave?|Yes|No'),
+        ('press', 'next'), ('press', 'next'), ('display', 'No'), ('press', 'enter'),
+        ('event', 'answered 22 0 0'), ('display', 'First action'),
+        ('reject', 'pop 0'),                                            # the root stays
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # Leaving with dialogs open: Home with a question up, then closing the app with a stack of
+    # screens (a list with a choice row's firmware list open, a message on top) still showing.
+    'lifecycle': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'push 5 0 Settings'), ('cmd', 'choice 30 0 Speed|Slow|Fast'), ('display', 'Speed: Slow'),
+        ('press', 'enter'), ('display', 'Slow'),                       # its firmware list is open
+        ('cmd', 'message 7 0 0 Busy'), ('display', 'Busy'),
+        ('cmd', 'question 20 0 Quit?|Yes|No'), ('display', 'Quit?'),
+        ('cmd', 'home'), ('sleep', 2),
+        ('cmd', 'quit'), ('exited', None),
+    ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('stress', 30),
@@ -447,6 +535,10 @@ def run_scenario(sim, name):
             ok, ev = sim.wait_events(state=arg); detail = f'toggles {ev[0]}'
         elif kind == 'activated':
             ok, ev = sim.wait_events(row=arg); detail = f'rows {ev[1]}'
+        elif kind == 'event':
+            ok, seen = sim.wait_event(arg); detail = f'events {seen}'
+        elif kind == 'exited':
+            ok, detail = sim.wait_exit()
         elif kind in ('text', 'choice'):
             ok, seen = sim.wait_value(kind, *arg); detail = f'reported {seen}'
         elif kind == 'stress':

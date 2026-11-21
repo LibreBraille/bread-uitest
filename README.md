@@ -62,7 +62,10 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
 | `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, refused while editing, numbers-only rejection |
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
-| `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) under constant key injection |
+| `screens` | screen stack: a pushed list with rows and a text field, events carrying the screen, Exit cancelling an edit before closing, a menu over the list, the target screen closing, manual back, the root working afterwards |
+| `dialogs` | messages (dismissed by a key, timed out, with an error beep), menus (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
+| `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
+| `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
 
 ### Writing scenarios
 
@@ -83,6 +86,8 @@ Scenarios are lists of steps in `uitest.py`:
 | `('noreport', seconds)` | no row reported for that long |
 | `('sleep', seconds)` | wait |
 | `('display_late', (text, seconds))` | `display` with a longer timeout |
+| `('event', 'KIND S ...')` | a runtime event: `activated S ROW`, `back S`, `closed S REASON`, `answered S ROW VALUE` |
+| `('exited', None)` | the test app closed the runtime and exited without a fault |
 | `('stress', seconds)` | continuous updates under key injection; the app must survive |
 
 The test app (`src/harness.cpp`) starts with rows 1 "First action" and 2 "Second
@@ -99,11 +104,21 @@ text ID FLAGS LABEL|INITIAL     brt_add_text (FLAGS 1 silent, 2 numbers only)
 settext ID VALUE                brt_set_text
 choice ID INITIAL LABEL|OPT|... brt_add_choice
 setchoice ID INDEX              brt_set_choice
-stress SECONDS                  relabel every poll, rebuild rows (and widgets) every 10th
+push ID FLAGS TITLE             brt_push_screen (a list; becomes the target)
+message ID TIMEOUT FEEDBACK TEXT        brt_push_message
+question ID FEEDBACK QUESTION|YES|NO    brt_push_question
+menu ID INITIAL TITLE|ID=LABEL;...      brt_push_menu
+pop ID                          brt_pop_screen
+select ID                       brt_select_screen
+home                            brt_home
+quit                            brt_close and exit
+stress SECONDS                  relabel every poll, rebuild rows (and widgets) every 10th,
+                                push messages and questions
 ```
 
-When a text field or choice is reported, the harness also logs its committed value or
-selected index.
+The test app polls with `brt_poll_event` and logs every event. When a text field or
+choice on the target screen is reported, it also logs the committed value or selected
+index.
 
 Text fields display as `Label ⣏value ⣹`. Dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the
 firmware's field delimiters. A lone dot 8 (`⢀`) is the editing cursor, and dots 7-8 under
@@ -191,6 +206,8 @@ first frame is the handler itself, so catch the signal in gdb instead.
   client-cleanup handler (`onNameOwnerChanged`) dereferences an optional member (`+0x164`)
   without the null check every other use of it has. That's a firmware bug, and it doesn't
   matter here.
+- Speech never reaches `audiostub` in the emulator (its log stays empty, even for the
+  plain root list), so announcements can't be checked here yet.
 - The firmware logger and the test app share stderr and can interleave mid-line, so
   `uitest.py` tracks log positions by character offset.
 - `build.sh` stages binaries by copy-then-rename: overwriting a running binary in place
