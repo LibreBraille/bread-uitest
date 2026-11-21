@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
             else
                 fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n", now_s(),
                         e.kind == BREAD_EVENT_BACK ? "back" : e.kind == BREAD_EVENT_CLOSED ? "closed"
-                        : e.kind == BREAD_EVENT_FOCUSED ? "focused" : "answered",
+                        : e.kind == BREAD_EVENT_FOCUSED ? "focused" : e.kind == BREAD_EVENT_MENU ? "menu" : "answered",
                         e.screen, e.row, e.value);
         }
         if (got < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());

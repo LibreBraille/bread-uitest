@@ -68,6 +68,7 @@ restarts the services. The whole suite takes about 6 minutes.
 | `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
 | `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, refused while editing, numbers-only rejection |
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
+| `menu` | the context-menu key on a list (the focused row reported, an action row or a widget, or none on an empty list), answered with an askChoice menu; not on dialogs, nor while editing a field |
 | `focus` | row focus events (moves, first-letter navigation, a container becoming current) and rows inserted or removed around the cursor, which stays on its row |
 | `status` | status rows: shown and spoken, nothing on Enter, announced updates spoken every time on a focused row, quiet ones silent |
 | `status-diff` | 3.1.0 only: `DiffPrompt` status rows speak and show only the words from the first change |
@@ -242,6 +243,7 @@ then arrives as `type 2`, state 255, code `0xF800 | dot bits` (dot n = bit n−1
 | `prev` | Space+dot1 | PrevLine |
 | `exit` | Space+dots1-5 (Space+E) | Exit: cancels an edit, closes a choice list; nothing on the app's own list |
 | `thumb-next`, `thumb-prev` | the Next / Previous thumb keys (raw 611 / 610, from the device capture) | NextLine / PrevLine; a document's paragraph moves |
+| `menu-key` | the device's context-menu key: Space+H as the NLS eReader (where Space+M is the main menu), Space+M as other models | ContextualMenu in the toolkit's BaseBookshelf context |
 
 Typed characters (`('type', text)`) are sent the way the device sends them: the dot keys
 down and up, then `type 1`, state 1, with the Unicode braille pattern `0x2800 | dots` as

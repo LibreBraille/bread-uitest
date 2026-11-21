@@ -377,7 +377,13 @@ class Sim:
     # -- action --
     def press(self, name):
         self.set_mark()
+        if name == 'menu-key':        # the context-menu key: Space+H on the NLS eReader, else Space+M
+            name = 'space+dots125' if self.model() == 5 else 'space+dots134'
         self.inject(key_seq(name))
+
+    def model(self):
+        """The device model the services and test app run as (EEPROM byte 7), or None."""
+        return Path(self.eeprom).read_bytes()[7] if self.eeprom else None
 
     def type_text(self, text):
         """Type text in computer braille (the chroot's input grade), one injection for all of it."""
@@ -809,6 +815,23 @@ SCENARIOS = {
     'sdk-text': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'), ('translates', sdk_text_ids()),
     ]),
+    # The context-menu key ('menu-key': Space+M, or Space+H on the NLS eReader) on a list: MENU with the focused row, for the app to answer
+    # with a menu of its own (here an askChoice dialog); not on dialogs, nor while editing.
+    'menu': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('display', 'Second action'),
+        ('press', 'menu-key'), ('event', 'menu 0 2 1'), ('stable', 'Second action'),
+        ('cmd', 'askchoice 9 0 0 Menu|11=Copy;12=Rename;13=Delete'), ('cmd', 'show 9'), ('display', 'Copy'),
+        ('press', 'menu-key'), ('noevent', 1.5),                         # a dialog: not reported
+        ('press', 'next'), ('display', 'Rename'), ('press', 'enter'),
+        ('event', 'answered 9 12 1'), ('display', 'Second action'), ('cmd', 'destroy 9'),
+        ('cmd', 'text 20 0 Name|Bob'), ('press', 'next'), ('press', 'next'), ('display', 'Name ⣏Bob ⣹'),
+        ('press', 'menu-key'), ('event', 'menu 0 20 3'),                # a widget row
+        ('cmd', 'container 5 0 Empty'), ('cmd', 'show 5'), ('sleep', 1),
+        ('press', 'menu-key'), ('event', 'menu 5 0 -1'),                # no rows
+        ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'Name ⣏Bob ⣹'),
+        ('press', 'enter'), ('press', 'menu-key'), ('noevent', 1.5),      # editing the field
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -965,6 +988,7 @@ SCENARIOS = {
     # closed by the firmware or answered, and the SDK pops and destroys them; manual back; pop.
     'sdk': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
+        ('press', 'menu-key'), ('event', 'menu 0 1 0'),                  # the context-menu key
         ('press', 'next'), ('display', 'Second action'), ('press', 'enter'), ('event', 'activated 0 2'),
         ('cmd', 'push 5 0'), ('cmd', 'rows 5 51=Alpha;52=Beta'), ('event', 'focused 5 51 0'),
         ('cmd', 'text 5 60 0 Name|Bob'), ('display', 'Alpha'), ('top', 5),

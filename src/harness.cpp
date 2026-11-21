@@ -320,7 +320,7 @@ int main(int argc, char **argv) {
         } else if (r == 1) {
             const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
                              : ev.kind == BRT_EVENT_ANSWERED ? "answered" : ev.kind == BRT_EVENT_FOCUSED ? "focused"
-                             : "unknown";
+                             : ev.kind == BRT_EVENT_MENU ? "menu" : "unknown";
             std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
                          now_s(), kind, ev.container, ev.row, ev.value);
             if (ev.container >= 100 && (ev.kind == BRT_EVENT_CLOSED || ev.kind == BRT_EVENT_ANSWERED) && brt_destroy_container(h.rt, ev.container) < 0)
