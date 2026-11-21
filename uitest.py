@@ -77,6 +77,10 @@ KEYS = {
     'prev': space_chord(1),
     # Exit=Dots159 (Space+E) in keymap_ui_toolbox.xml: cancels an edit, closes a choice list.
     'exit': space_chord(1, 5),
+    # Thumb keys, from the device capture: raw evdev code down and up, then a chord with the
+    # key's bit (Previous bit 20, Next bit 23).
+    'thumb-next': ['0:1:611', '0:0:611', f'2:255:{0x800000}'],
+    'thumb-prev': ['0:1:610', '0:0:610', f'2:255:{0x100000}'],
 }
 def key_seq(name):
     if name in KEYS:
@@ -595,6 +599,79 @@ SCENARIOS = {
         ('cmd', 'label 0 Top row'), ('press', 'prev'), ('display', 'Top row'),
         ('press', 'enter'), ('event', 'activated 0 4'),
     ]),
+    # Status rows (a plain Prompt): shown and spoken, nothing on Enter; an announced update speaks
+    # a focused row every time (the firmware's 5 s limit is reset), a quiet one redraws silently.
+    'status': dict(toggle_only=False, speaks=True, steps=[
+        ('display', 'First action'),
+        ('cmd', 'status 40 0 Downloading 10%'),
+        ('press', 'next'), ('display', 'Second action'), ('press', 'next'), ('display', 'Test toggle: Off'),
+        ('press', 'next'), ('display', 'Downloading 10%'), ('said', 'Downloading 10%'),
+        ('event', 'focused 0 40 3'),
+        ('press', 'enter'), ('noreport', 1), ('stable', 'Downloading 10%'),      # not activated
+        ('cmd', 'setstatus 40 1 Downloading 45%'), ('display', 'Downloading 45%'), ('said', 'Downloading 45%'),
+        ('cmd', 'setstatus 40 1 Downloading 46%'), ('said', 'Downloading 46%'),   # within 5 s
+        ('cmd', 'setstatus 40 0 Downloading 50%'), ('display', 'Downloading 50%'), ('silent', 2),
+        ('press', 'prev'), ('display', 'Test toggle: Off'),
+        ('cmd', 'setstatus 40 1 Done'), ('silent', 2),                           # not focused
+        ('press', 'next'), ('display', 'Done'), ('said', 'Done'),
+        ('reject', 'status 40 0 Again'), ('reject', 'setstatus 99 1 x'),
+    ]),
+    # DiffPrompt (3.1 only): once the row's speech has played after it was shown, updates speak
+    # and show only the words from the first change on; focusing the row again speaks it whole.
+    'status-diff': dict(toggle_only=False, speaks=True, firmwares={'3.1.0'}, steps=[
+        ('display', 'First action'),
+        ('cmd', 'status 41 1 Copying 1 of 9'),
+        ('press', 'next'), ('display', 'Second action'), ('press', 'next'), ('display', 'Test toggle: Off'),
+        ('press', 'next'), ('display', 'Copying 1 of 9'), ('said', 'Copying 1 of 9'), ('sleep', 1),
+        ('cmd', 'setstatus 41 1 Copying 2 of 9'), ('said_exactly', ['2 of 9']), ('display', '2 of 9'),
+        ('cmd', 'setstatus 41 1 Copying 3 of 9'), ('said_exactly', ['3 of 9']), ('display', '3 of 9'),
+        ('cmd', 'setstatus 41 1 Copying 3 of 10'), ('said_exactly', ['10']),
+        ('press', 'prev'), ('display', 'Test toggle: Off'),
+        ('press', 'next'), ('said', 'Copying 3 of 10'),
+    ]),
+    # The firmware's document reader: one paragraph (line) at a time, the paragraph keys and the
+    # thumb keys moving between them, read-only; Exit closes it to its parent; text is set before
+    # it shows. A leading cell with dots 7-8 is the cursor on the paragraph's first letter.
+    'document': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'document 50 0 Help|First paragraph line one.\\nSecond paragraph here.\\n\\nThird paragraph at the end.'),
+        ('cmd', 'show 50'), ('display', '⣋irst paragraph line'),
+        ('press', 'next'), ('display', '⣎econd paragraph'),
+        ('press', 'next'), ('display', '⣞hird paragraph at'),             # the blank line is skipped
+        ('press', 'next'), ('display', 'at the end.⢀'),                   # the last: to its end
+        ('press', 'next'), ('stable', 'at the end.⢀'),
+        ('press', 'thumb-prev'), ('display', '⣎econd paragraph'),         # the firmware's editor
+        ('press', 'thumb-next'), ('display', '⣞hird paragraph at'),
+        ('press', 'prev'), ('press', 'prev'), ('display', '⣋irst paragraph line'),
+        ('press', 'space+dots46'), ('display', 'at the end.⢀'),           # bottom of file
+        ('press', 'space+dots13'), ('display', '⣋irst paragraph line'),   # top of file
+        ('press', 'space+dots456'), ('display', 'at the end.⢀'),          # cursor to the bottom
+        ('press', 'space+dots123'), ('display', '⣋irst paragraph line'),  # and the top
+        ('reject', 'setdocument 50 Replaced'),                           # it is showing
+        ('press', 'exit'), ('event', 'closed 50 0'), ('display', 'First action'),
+        ('cmd', 'setdocument 50 New first.\\nNew second.'), ('cmd', 'show 50'), ('display', '⣝ew first.'),
+        ('press', 'next'), ('display', '⣝ew second.'),
+        ('press', 'exit'), ('event', 'closed 50 0'), ('cmd', 'destroy 50'),
+        ('reject', 'document 51 - Orphan|text'),                         # needs a parent
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # Documents with speech, on the APH Chameleon 20 (whose editor speaks its own paragraph moves):
+    # the paragraph at the cursor when shown and after each paragraph move, once; word moves
+    # (bound on this keymap) say the word; the editor's end-of-text message is translated.
+    'document-speech': dict(toggle_only=False, speaks=True, steps=[
+        ('display', 'First action'),
+        ('cmd', 'document 50 0 Help|First paragraph line one.\\nSecond paragraph here.'),
+        ('cmd', 'show 50'), ('said_exactly', ['First paragraph line one.']),
+        ('press', 'space+dots5'), ('said_exactly', ['paragraph']),
+        ('press', 'next'), ('said_exactly', ['Second paragraph here.']),
+        ('press', 'prev'), ('said_exactly', ['First paragraph line one.']),
+        ('press', 'space+dots456'), ('display', 'paragraph here.⢀'),
+        ('press', 'space+dots456'), ('said', 'bottom'),                  # Mess_EndOfFile
+        ('press', 'exit'), ('event', 'closed 50 0'), ('said', 'First action'),
+        ('cmd', 'show 50'), ('said_exactly', ['First paragraph line one.']),   # closing reset it
+        ('display', '⣋irst paragraph line'),
+        ('press', 'exit'), ('event', 'closed 50 0'), ('cmd', 'destroy 50'),
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -727,6 +804,10 @@ SCENARIOS = {
         ('cmd', 'show 5'), ('said_exactly', ['Alpha']),           # once, not twice
         ('press', 'exit'), ('said', 'Speed: Fast'),
         ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
+        ('cmd', 'document 50 0 Help|First paragraph line one.\\nSecond paragraph here.'),
+        ('cmd', 'show 50'), ('said', 'First paragraph line one.'),      # nls-speech adds its name
+        ('press', 'next'), ('said_exactly', ['Second paragraph here.']),   # the runtime speaks it
+        ('press', 'exit'), ('event', 'closed 50 0'), ('said', 'Speed: Fast'),
     ]),
     # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
     # so does brt_speak. Cellshock's nls-speech package adds speech (the nls-speech scenario).
@@ -762,6 +843,10 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'back 6'), ('stable', 'Manual'),    # the app decides
         ('cmd', 'pop 5'), ('display', 'Second action'), ('top', 0),      # 5 and 6 above it
         ('cmd', 'message 8 1500 0 Note'), ('display', 'Note'), ('event', 'closed 8 1'), ('top', 0),
+        ('cmd', 'document 70 One.\\nTwo.'), ('display', '⣕ne.'), ('top', 70),
+        ('press', 'next'), ('display', '⣞wo.'),
+        ('press', 'exit'), ('event', 'closed 70 0'), ('top', 0),
+        ('cmd', 'status 0 40 0 Ready'), ('cmd', 'setstatus 0 40 0 Done'),
         ('press', 'exit'), ('event', 'back 0'),                          # Exit on the root
         ('reject', 'pop 0'),
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),   # it went Home first
@@ -780,6 +865,8 @@ def run_scenario(sim, name):
     sc = SCENARIOS[name]
     if sc.get('speaks') and not EEPROM:
         return [('needs EEPROM (speech needs a device model with TTS)', True, 'SKIPPED')]
+    if sc.get('firmwares') and sim.fw not in sc['firmwares']:
+        return [(f"firmware {', '.join(sorted(sc['firmwares']))} only", True, 'SKIPPED')]
     sim.preload = ''
     sim.app = sc.get('app', 'runtime')
     if sc.get('nls_speech'):

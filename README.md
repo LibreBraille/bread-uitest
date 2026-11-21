@@ -64,6 +64,10 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, refused while editing, numbers-only rejection |
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
 | `focus` | row focus events (moves, first-letter navigation, a container becoming current) and rows inserted or removed around the cursor, which stays on its row |
+| `status` | status rows: shown and spoken, nothing on Enter, announced updates spoken every time on a focused row, quiet ones silent |
+| `status-diff` | 3.1.0 only: `DiffPrompt` status rows speak and show only the words from the first change |
+| `document` | the firmware's document reader over the whole text: paragraph moves (also the thumb keys), top and bottom of file and cursor top and bottom, Exit to the parent, text set only while hidden |
+| `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `containers` | containers as the firmware has them: one with a parent closed to it by the firmware on Exit (after Exit cancels an edit) and shown again, an askChoice dialog over it, destroy rules, `EXIT` from containers without a parent (the root too) |
 | `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
@@ -95,6 +99,7 @@ Scenarios are lists of steps in `uitest.py`:
 | `('event', 'KIND S ...')` | a runtime event: `activated S ROW`, `back S`, `closed S REASON`, `answered S ROW VALUE` |
 | `('exited', None)` | the test app closed the runtime and exited without a fault |
 | `('top', screen)` | the SDK test app's screen stack has this screen on top |
+| scenario `firmwares={...}` | run only on these firmware versions (others report SKIPPED) |
 | `('pause', None)` | send the app baker's `onPause`, as when focus moves to the menu (there is no menu app here, so a close that goes Home first waits for it) |
 | `('said', text)` / `('said', [texts])` | spoken since the last action: a phrase containing `text` (a list: one per item, in order) |
 | `('said_exactly', [texts])` | exactly these phrases, and nothing more |
@@ -110,6 +115,8 @@ requires. Widget commands act on the container chosen with `use` (the root, 0, b
 ```
 use ID                          the container later widget commands act on
 insert INDEX ID TEXT            brt_insert_row
+status ID FLAGS TEXT            brt_add_status (FLAGS 1: diff, 3.1.0)
+setstatus ID ANNOUNCE TEXT      brt_set_status
 remove INDEX                    brt_remove_row
 label ROW TEXT                  brt_set_label
 rows ID=TEXT;ID=TEXT...         brt_set_rows
@@ -124,6 +131,8 @@ container ID PARENT NAME        brt_create_container (PARENT: an id, or - for no
 message ID PARENT TIMEOUT FEEDBACK TEXT        brt_create_message
 question ID PARENT FEEDBACK QUESTION|YES|NO    brt_create_question
 askchoice ID PARENT INITIAL NAME|ID=LABEL;...  brt_create_ask_choice
+document ID PARENT NAME|TEXT    brt_create_document (\\n in TEXT: a line break)
+setdocument ID TEXT             brt_set_document
 show ID                         brt_show_container
 destroy ID                      brt_destroy_container
 speak TEXT                      brt_speak
@@ -151,6 +160,9 @@ message SCREEN TIMEOUT FEEDBACK TEXT       bread_app_message
 ask SCREEN FEEDBACK QUESTION|YES|NO        bread_app_ask
 askchoice SCREEN INITIAL ID=LABEL;...      bread_app_ask_choice
 pop SCREEN                                 bread_app_pop
+status SCREEN ID FLAGS TEXT                bread_app_add_status
+setstatus SCREEN ID ANNOUNCE TEXT          bread_app_set_status
+document SCREEN TEXT                       bread_app_document
 quit                                       close and exit
 ```
 
@@ -168,7 +180,9 @@ replaces it.
   focus), `BrailleTranslator` and `PowerManagerService`. Also `audiostub`, a stand-in for
   `com.humanware.service.audioserver`: the UI's refresh path asks it `hasActiveOutput`
   and `isStreaming` and gives up drawing if nobody answers. It is also the speech log
-  (below).
+  (below). The script also copies the English message catalogs to `/tmp/localization`, where
+  the UI's gettext domain `br` is bound (on the device a boot service does this), so the
+  toolkit's own messages are translated rather than said as ids such as `Mess_EndOfFile`.
 - **Braille output**: the firmware writes raw cells (one byte per cell, bit n = dot n+1)
   to `/dev/brailledisplay`. A regular file is bound there, and `braille_decode.py` turns
   cells back into text using the firmware's own liblouis computer-braille table. Writes
@@ -191,6 +205,7 @@ then arrives as `type 2`, state 255, code `0xF800 | dot bits` (dot n = bit n−1
 | `next` | Space+dot4 | NextLine |
 | `prev` | Space+dot1 | PrevLine |
 | `exit` | Space+dots1-5 (Space+E) | Exit: cancels an edit, closes a choice list; nothing on the app's own list |
+| `thumb-next`, `thumb-prev` | the Next / Previous thumb keys (raw 611 / 610, from the device capture) | NextLine / PrevLine; a document's paragraph moves |
 
 Typed characters (`('type', text)`) are sent the way the device sends them: the dot keys
 down and up, then `type 1`, state 1, with the Unicode braille pattern `0x2800 | dots` as
@@ -200,7 +215,8 @@ the code.
 
 ### Speech
 
-`audiostub` reports an active audio output and empty playback queues, and logs every
+`audiostub` reports an active audio output and empty playback queues, signals each speech
+request done 400 ms later (`queueDoneEvent`, as the real server does once it has played), and logs every
 phrase the UI sends it to `/tmp/audiostub.log` as `[TTS] member: "text"`:
 
 - 2.6.0 speaks with `playTTS`, `playBatchTTS` and `playBatchTTSWithMixedSpelling`.

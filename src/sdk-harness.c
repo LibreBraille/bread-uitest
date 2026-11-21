@@ -13,6 +13,9 @@
  *     ask SCREEN FEEDBACK QUESTION|CONFIRM|CANCEL  bread_app_ask
  *     askchoice SCREEN INITIAL ID=LABEL;ID=LABEL...   bread_app_ask_choice
  *     pop SCREEN                                 bread_app_pop
+ *     status SCREEN ID FLAGS TEXT                bread_app_add_status
+ *     setstatus SCREEN ID ANNOUNCE TEXT          bread_app_set_status
+ *     document SCREEN TEXT                       bread_app_document (\n: a line break)
  *     quit                                       leave the poll loop, close, exit
  * Starts with rows 1 "First action" and 2 "Second action" on the root (screen 0).
  * Output lines the UI tests parse:
@@ -70,6 +73,14 @@ static int command(BreadApp *app, char *line, int *quit) {
         return bread_app_ask_choice(app, a, rows, n, b);
     }
     if (!strcmp(op, "pop") && sscanf(line, "%*s %u", &a) == 1) return bread_app_pop(app, a);
+    if (!strcmp(op, "status") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_add_status(app, a, b, rest(line, 4), c);
+    if (!strcmp(op, "setstatus") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_set_status(app, a, b, rest(line, 4), (int)c);
+    if (!strcmp(op, "document") && sscanf(line, "%*s %u", &a) == 1) {
+        char *text = rest(line, 2), *out = text;   /* "\n": a line break */
+        for (char *in = text; *in; in++) { if (in[0] == '\\' && in[1] == 'n') { *out++ = '\n'; in++; } else *out++ = *in; }
+        *out = 0;
+        return bread_app_document(app, a, text);
+    }
     if (!strcmp(op, "quit")) { *quit = 1; return 0; }
     return -2;
 }

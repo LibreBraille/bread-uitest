@@ -19,11 +19,15 @@
  *     setchoice ID INDEX         brt_set_choice
  *     insert INDEX ID TEXT       brt_insert_row
  *     remove INDEX               brt_remove_row
+ *     status ID FLAGS TEXT       brt_add_status (FLAGS 1: diff, 3.1)
+ *     setstatus ID ANNOUNCE TEXT brt_set_status
  *     use ID                     the container the widget commands above act on (default 0)
  *     container ID PARENT TITLE  brt_create_container (PARENT: an id, or - for none)
  *     message ID PARENT TIMEOUT_MS FEEDBACK TEXT        brt_create_message
  *     question ID PARENT FEEDBACK QUESTION|CONFIRM|CANCEL  brt_create_question
  *     askchoice ID PARENT INITIAL TITLE|ID=LABEL;ID=LABEL...   brt_create_ask_choice
+ *     document ID PARENT NAME|TEXT   brt_create_document (\n in TEXT: a line break)
+ *     setdocument ID TEXT        brt_set_document
  *     show ID                    brt_show_container
  *     destroy ID                 brt_destroy_container
  *     speak TEXT                 brt_speak (with the current generation as the lease)
@@ -67,6 +71,10 @@ struct Harness {
     uint32_t target = 0;                       // container the widget commands act on
     std::vector<std::vector<BrtRow>> menus; std::vector<std::vector<std::string>> menu_labels;
     static uint32_t parent_of(const std::string &word) { return word == "-" ? BRT_NO_PARENT : std::stoul(word); }
+    static std::string unescape(std::string text) {   // "\n" in a command: a line break
+        for (size_t at; (at = text.find("\\n")) != std::string::npos;) text.replace(at, 2, "\n");
+        return text;
+    }
 
     int set_rows(const std::vector<std::pair<uint32_t, std::string>> &rows) {
         std::vector<BrtRow> c; owned.clear();
@@ -128,6 +136,20 @@ struct Harness {
         } else if (op == "remove") {
             size_t index; in >> index;
             rc = brt_remove_row(rt, target, index);
+        } else if (op == "status") {
+            uint32_t id; unsigned flags; in >> id >> flags; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_add_status(rt, target, id, text.c_str(), flags);
+        } else if (op == "setstatus") {
+            uint32_t id; int announce; in >> id >> announce; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_set_status(rt, target, id, text.c_str(), announce);
+        } else if (op == "document") {
+            uint32_t id; std::string parent; in >> id >> parent; std::string spec; std::getline(in >> std::ws, spec);
+            auto bar = spec.find('|');
+            std::string name = spec.substr(0, bar), text = bar == std::string::npos ? "" : unescape(spec.substr(bar + 1));
+            rc = brt_create_document(rt, id, parent_of(parent), name.c_str(), text.c_str());
+        } else if (op == "setdocument") {
+            uint32_t id; in >> id; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_set_document(rt, id, unescape(text).c_str());
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {

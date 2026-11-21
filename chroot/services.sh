@@ -9,6 +9,9 @@
 set +e
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin DAEMONIZE_APPS=1
 mkdir -p /run/dbus /var/run/dbus /tmp /run/bread-boot
+# The UI's message catalogs (gettext domain "br") are bound to /tmp/localization; on the device
+# a boot service copies the current language's catalogs there from /usr/share/locale/bread.
+[ -d /tmp/localization/en ] || { mkdir -p /tmp/localization && cp -r /usr/share/locale/bread/en /tmp/localization/; }
 [ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id
 bus() { dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "org.freedesktop.DBus.$1" 2>/dev/null; }
 SOCK=/var/run/dbus/system_bus_socket

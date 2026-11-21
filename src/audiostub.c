@@ -12,7 +12,11 @@
  *     1 audio   string file, string fallback text, u32 flags
  *     2 stream  string url, string alternative text, u32 voice
  * Text can carry engine tags such as \pau=300\, which are removed. playFile (issbi) logs its
- * fallback text. Set AUDIOSTUB_TRACE to also log every call. All other methods: empty reply.
+ * fallback text. Each of these "plays" for 400 ms: then the queueDoneEvent(i priority) signal
+ * follows, as the real server sends when a priority's queue has drained (what waits for speech to
+ * finish, such as DiffPrompt's completed-callback thread, needs it, and starts waiting only after
+ * asking to speak). Set AUDIOSTUB_TRACE to also log
+ * every call. All other methods: empty reply.
  *
  * It also stands in for Cellshock's nls-audio worker: nls-speech's adapter, preloaded into an
  * app, sends what the UI says as datagrams to /run/nls-audio/capture.sock
@@ -27,7 +31,12 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
+/* queueDoneEvent signals to send once their speech has "played" (main loop only). */
+static struct { double due; dbus_int32_t priority; } done_queue[64];
+static int done_count;
+static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +128,15 @@ static DBusHandlerResult handler(DBusConnection *c, DBusMessage *m, void *u) {
     }
     if (!dbus_message_get_no_reply(m)) dbus_connection_send(c, reply, 0);
     dbus_message_unref(reply);
+    if (member && (!strcmp(member, "playTTS") || !strcmp(member, "playBatchTTS") ||
+                   !strcmp(member, "playBatchTTSWithMixedSpelling") || !strcmp(member, "playMixed") ||
+                   !strcmp(member, "playFile") || !strcmp(member, "streamFile"))) {
+        dbus_int32_t priority = 0;
+        DBusMessageIter it;
+        if (dbus_message_iter_init(m, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_INT32)
+            dbus_message_iter_get_basic(&it, &priority);
+        if (done_count < 64) { done_queue[done_count].due = now_ms() + 400; done_queue[done_count++].priority = priority; }
+    }
     return DBUS_HANDLER_RESULT_HANDLED;
 }
 static void *capture(void *unused) {
@@ -166,6 +184,16 @@ int main(void) {
     dbus_connection_register_object_path(c, "/audio_server", &vt, 0);
     dbus_connection_register_fallback(c, "/", &vt, 0);
     fprintf(stderr, "[audiostub] ready\n"); fflush(stderr);
-    while (dbus_connection_read_write_dispatch(c, -1)) {}
+    while (dbus_connection_read_write_dispatch(c, 50)) {
+        double now = now_ms();
+        for (int i = 0; i < done_count;) {
+            if (done_queue[i].due > now) { i++; continue; }
+            DBusMessage *done = dbus_message_new_signal("/audio_server", "libaudioclient.audioServer.service", "queueDoneEvent");
+            dbus_message_append_args(done, DBUS_TYPE_INT32, &done_queue[i].priority, DBUS_TYPE_INVALID);
+            dbus_connection_send(c, done, 0);
+            dbus_message_unref(done);
+            done_queue[i] = done_queue[--done_count];
+        }
+    }
     return 0;
 }
