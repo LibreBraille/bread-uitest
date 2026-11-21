@@ -32,6 +32,7 @@ cp local.conf.example local.conf               # set CELLSHOCK (and EEPROM, if a
 scripts/fetch-toolchain.sh                     # Arm GCC 10.3, checksum-verified
 scripts/register-binfmt.sh                     # run ARM binaries with qemu-arm-static
 scripts/dump-eeprom.sh root@DEVICE             # optional: work/eeprom.bin
+scripts/fetch-nls-speech.sh root@DEVICE        # optional: nls-speech's adapter, for its scenario
 scripts/setup-chroot.sh 3.1.0 /path/to/3.1.0/rootfs.ext2
 scripts/setup-chroot.sh 2.6.0 /path/to/2.6.0/rootfs.ext2
 ```
@@ -65,6 +66,7 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `screens` | screen stack: a pushed list with rows and a text field, events carrying the screen, Exit cancelling an edit before closing, a menu over the list, the target screen closing, manual back, the root working afterwards |
 | `dialogs` | messages (dismissed by a key, timed out, with an error beep), menus (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
+| `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
 | `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
@@ -93,6 +95,7 @@ Scenarios are lists of steps in `uitest.py`:
 | `('said', text)` / `('said', [texts])` | spoken since the last action: a phrase containing `text` (a list: one per item, in order) |
 | `('said_exactly', [texts])` | exactly these phrases, and nothing more |
 | `('silent', seconds)` | nothing spoken for that long |
+| `('gap', (text, note))` | a known gap: `text` should be spoken but isn't yet. It passes either way, and the detail says whether the gap is still there |
 | `('stress', seconds)` | continuous updates under key injection; the app must survive |
 
 The test app (`src/harness.cpp`) starts with rows 1 "First action" and 2 "Second
@@ -182,13 +185,29 @@ phrase the UI sends it to `/tmp/audiostub.log` as `[TTS] member: "text"`:
 `Capabilities::hasTTSAvailable()` is "model is not 5". The NLS eReader (model 5) is the one
 model the firmware treats as having no text-to-speech. On a stock eReader, `Displayer`
 never enables speech and the UI stays silent; that is what the `silence` scenario checks.
-Cellshock's `nls-speech` package adds speech to the eReader: `bread-app-run` preloads its
-adapter into Bread apps. That adapter is not part of this simulator yet.
+Cellshock's `nls-speech` package adds speech to the eReader. `bread-app-run` preloads its
+adapter into Bread apps. The adapter hooks the firmware's speech points (`Prompt`,
+`MultipleValuePrompt`, `EditPrompt` keystrokes, `Displayer`), and sends what the UI says as
+datagrams to `/run/nls-audio/capture.sock`. The nls-audio worker then voices it with eSpeak
+or another synthesizer over ALSA.
+
+`audiostub` stands in for that worker too. It listens on the socket and logs each
+datagram's text as `[TTS] capture: "text"`. A datagram is `NLA1`, a 4-byte kind, the
+sender's 4-byte process ID, and the text.
+
+The `nls-speech` scenario runs as the eReader (model 5) with the real adapter preloaded.
+The adapter is an Openbread binary, so it isn't distributed here:
+`scripts/fetch-nls-speech.sh root@DEVICE` copies it from an eReader that has the package
+into `work/nls-speech/`, checked against the package's checksums. Without it, the scenario
+is skipped.
+
+Adapter 0.6-4 says the same as the firmware path except that toggles and text fields say
+only their label. Those steps are `gap` steps until nls-speech is fixed.
 
 Scenarios marked `speaks=True` run as an APH Chameleon 20 (model 1, also 20 cells), a
 model with stock speech. They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
 with only byte 7 changed, kept under the ignored `work/` like the original. The services
-restart whenever the model changes. Speech scenarios need a configured EEPROM; without
+restart whenever the model, or the `audiostub` build, changes. Speech scenarios need a configured EEPROM; without
 one they are skipped.
 
 ### Isolation

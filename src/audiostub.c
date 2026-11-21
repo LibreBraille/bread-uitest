@@ -12,9 +12,22 @@
  *     1 audio   string file, string fallback text, u32 flags
  *     2 stream  string url, string alternative text, u32 voice
  * Text can carry engine tags such as \pau=300\, which are removed. playFile (issbi) logs its
- * fallback text. Set AUDIOSTUB_TRACE to also log every call. All other methods: empty reply. */
+ * fallback text. Set AUDIOSTUB_TRACE to also log every call. All other methods: empty reply.
+ *
+ * It also stands in for Cellshock's nls-audio worker: nls-speech's adapter, preloaded into an
+ * app, sends what the UI says as datagrams to /run/nls-audio/capture.sock
+ * (NLS_AUDIO_CAPTURE_SOCKET), and the worker voices them with a synthesizer over ALSA. A
+ * datagram (adapter 0.6-4) is "NLA1", a 4-byte kind (8 a row, 7 deleted text, 01 02 a phrase),
+ * the sender's 4-byte process ID, then the text. Each is logged like the D-Bus speech, as
+ *     [TTS] capture: "text"
+ * and anything else as [CAPTURE] payload, with bytes outside printable ASCII written as \xNN. */
 #include <dbus/dbus.h>
+#include <pthread.h>
 #include <stdint.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,7 +121,42 @@ static DBusHandlerResult handler(DBusConnection *c, DBusMessage *m, void *u) {
     dbus_message_unref(reply);
     return DBUS_HANDLER_RESULT_HANDLED;
 }
+static void *capture(void *unused) {
+    (void)unused;
+    const char *path = getenv("NLS_AUDIO_CAPTURE_SOCKET");
+    if (!path || !*path) path = "/run/nls-audio/capture.sock";
+    mkdir("/run/nls-audio", 0755);
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    struct sockaddr_un address; memset(&address, 0, sizeof address);
+    address.sun_family = AF_UNIX;
+    strncpy(address.sun_path, path, sizeof address.sun_path - 1);
+    unlink(path);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&address, sizeof address) < 0) {
+        fprintf(stderr, "[audiostub] capture socket %s unavailable\n", path); fflush(stderr); return 0;
+    }
+    chmod(path, 0666);
+    for (;;) {
+        unsigned char packet[8192];
+        ssize_t n = recv(fd, packet, sizeof packet, 0);
+        if (n < 0) continue;
+        if (n >= 12 && !memcmp(packet, "NLA1", 4)) {
+            flockfile(stderr); say("capture", (const char *)packet + 12, (size_t)n - 12); funlockfile(stderr);
+            continue;
+        }
+        char out[4 * sizeof packet + 1]; size_t k = 0;
+        for (ssize_t i = 0; i < n; i++) {
+            unsigned char c = packet[i];
+            if (c >= 0x20 && c < 0x7f && c != '\\') out[k++] = (char)c;
+            else k += (size_t)sprintf(out + k, "\\x%02x", c);
+        }
+        out[k] = 0;
+        flockfile(stderr); fprintf(stderr, "[CAPTURE] %s\n", out); fflush(stderr); funlockfile(stderr);
+    }
+    return 0;
+}
 int main(void) {
+    pthread_t listener;
+    pthread_create(&listener, 0, capture, 0);
     DBusError e; dbus_error_init(&e);
     DBusConnection *c = dbus_bus_get(DBUS_BUS_SYSTEM, &e);
     if (!c) { fprintf(stderr, "connect fail: %s\n", e.message); return 1; }

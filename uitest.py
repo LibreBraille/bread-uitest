@@ -96,6 +96,16 @@ def run(cmd, **kw):
 # braille model, using a copy of the configured EEPROM with only that byte changed.
 SPEAKING_MODEL = 1
 
+# Cellshock's nls-speech package adds speech to the NLS eReader: bread-app-run preloads its
+# adapter into Bread apps, and the adapter sends what the UI says to the nls-audio worker's
+# socket, which audiostub stands in for. The adapter is an Openbread binary, fetched from a
+# device by scripts/fetch-nls-speech.sh into work/nls-speech/ (never committed).
+NLS_SPEECH_FIRMWARES = {'3.1.0'}                    # its Bread-Targets: eReader 3.0.1 and 3.1.0
+
+def nls_speech_adapter():
+    found = sorted((HERE / 'work' / 'nls-speech').glob('adapter-*.so'))
+    return found[-1] if found else None
+
 def eeprom_for(model):
     """The configured EEPROM, or a copy of it with the model byte changed (under work/)."""
     if not EEPROM or model is None:
@@ -161,6 +171,7 @@ class Sim:
         self.log = self.root / HARNESS_LOG.lstrip('/')
         self.mark = 0
         self.eeprom = EEPROM
+        self.preload = ''          # LD_PRELOAD for the test app (e.g. nls-speech's adapter)
 
     # -- environment --
     def ns(self, command):
@@ -179,9 +190,13 @@ class Sim:
     def ensure_services(self, timeout=240):
         need = {'com.humanware.service.baker', 'com.humanware.service.brailletranslator',
                 'com.humanware.service.audioserver'}
-        marker = self.root / 'tmp/uitest-eeprom'      # which image the running services read
+        # Which EEPROM image the running services read, and which audiostub build they run: a
+        # change to either restarts them.
+        marker = self.root / 'tmp/uitest-services'
+        stub = self.root / 'usr/bin/audiostub'
+        wanted = f'{self.eeprom or "-"} {stub.stat().st_mtime_ns if stub.exists() else 0}'
         started = run(['sudo', 'cat', str(marker)]).stdout.strip()
-        if need <= bus_names(self.fw) and started == (self.eeprom or '-'):
+        if need <= bus_names(self.fw) and started == wanted:
             return
         for pid in sudo_pids(self.fw):              # services.sh replaces a stale bus socket
             run(['sudo', 'kill', '-9', str(pid)])
@@ -189,7 +204,7 @@ class Sim:
         end = time.time() + timeout
         while time.time() < end:
             if need <= bus_names(self.fw):
-                run(['sudo', 'sh', '-c', f'echo "$1" > "$2"', '-', self.eeprom or '-', str(marker)])
+                run(['sudo', 'sh', '-c', 'echo "$1" > "$2"', '-', wanted, str(marker)])
                 return
             time.sleep(3)
         raise RuntimeError(f'{self.fw}: services did not come up')
@@ -199,6 +214,8 @@ class Sim:
         self.cap.write_bytes(b''); self.cap.chmod(0o666)
         run(['sudo', 'rm', '-f', str(self.log)])
         env = ('BREAD_TOGGLE_ONLY=1 ' if toggle_only else '') + f'BREAD_POLL_SECONDS={seconds}'
+        if self.preload:            # as bread-app-run starts Bread apps
+            env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1'
         self.ns(f'{env} exec /usr/bin/bread-harness /usr/lib {APP} 1 > {HARNESS_LOG} 2>&1')
         end = time.time() + timeout
         while time.time() < end:
@@ -436,6 +453,8 @@ class Sim:
 #                                     phrases containing each, in that order)
 #        ('said_exactly', [texts])    exactly these phrases were spoken since the last action
 #        ('silent', seconds)          nothing spoken since the last action, for this long
+#        ('gap', (text, note))        a known gap: TEXT should be spoken but is not yet. Passes either
+#                                     way; the detail says whether the gap is still there
 # Scenarios with speaks=True run as a device model with text-to-speech (see SPEAKING_MODEL);
 # the others run as the configured EEPROM's model.
 #        ('display_late', (text, s))  like display, with a longer timeout
@@ -603,6 +622,39 @@ SCENARIOS = {
         ('press', 'exit'), ('said', 'Speed: Fast'),
         ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
     ]),
+    # The NLS eReader with Cellshock's nls-speech: the real adapter preloaded into the test app,
+    # as bread-app-run does. Same wording as the firmware path except two gaps in the adapter
+    # (to be fixed in nls-speech): toggles and text fields say only their label.
+    'nls-speech': dict(toggle_only=False, nls_speech=True, steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('said', 'Second action'),
+        ('press', 'next'), ('said', 'Test toggle'),
+        ('gap', ('Test toggle: Off', 'a toggle does not say its state')),
+        ('press', 'enter'), ('display', 'Test toggle: On'),
+        ('gap', ('Test toggle: On', 'flipping a toggle is silent')),
+        ('cmd', 'text 20 0 Name|Bob'),
+        ('press', 'next'), ('said', 'Name'),
+        ('gap', ('Bob', 'a text field does not say its value')),
+        ('press', 'enter'), ('type', 'al'), ('said', 'Bob'),      # typing over the selection says it
+        ('press', 'enter'), ('event', 'activated 0 20'), ('said', 'First action'),
+        ('cmd', 'choice 30 1 Speed|Slow|Medium|Fast'),
+        ('press', 'prev'), ('said', 'Speed: Medium'),
+        ('press', 'enter'), ('said', 'Medium'),
+        ('press', 'next'), ('said', 'Fast'),
+        ('press', 'enter'), ('event', 'activated 0 30'), ('said', 'Speed: Fast'),
+        ('cmd', 'label 0 Renamed'), ('silent', 2),
+        ('cmd', 'message 7 0 0 Saved settings'), ('said', 'Saved settings'),
+        ('press', 'enter'), ('said', 'Speed: Fast'),
+        ('cmd', 'question 21 0 Delete this book?|Delete|Keep'), ('said', 'Delete this book?'),
+        ('press', 'next'), ('said', 'Delete'),
+        ('press', 'exit'), ('said', 'Speed: Fast'),
+        ('cmd', 'menu 9 1 Sort by|1=Name;2=Date'), ('said', 'Date'),
+        ('press', 'enter'), ('event', 'answered 9 2 1'), ('said', 'Speed: Fast'),
+        ('cmd', 'push 5 0 Settings'), ('cmd', 'rows 51=Alpha;52=Beta'),
+        ('said_exactly', ['Alpha']),
+        ('press', 'exit'), ('said', 'Speed: Fast'),
+        ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
+    ]),
     # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
     # so does brt_speak. (Cellshock's nls-speech package adds speech; not simulated here yet.)
     'silence': dict(toggle_only=False, steps=[
@@ -627,6 +679,16 @@ def run_scenario(sim, name):
     sc = SCENARIOS[name]
     if sc.get('speaks') and not EEPROM:
         return [('needs EEPROM (speech needs a device model with TTS)', True, 'SKIPPED')]
+    sim.preload = ''
+    if sc.get('nls_speech'):
+        adapter = nls_speech_adapter()
+        if sim.fw not in NLS_SPEECH_FIRMWARES:
+            return [('nls-speech targets NLS eReader 3.0.1 and 3.1.0 only', True, 'SKIPPED')]
+        if not adapter:
+            return [('needs the adapter: scripts/fetch-nls-speech.sh root@DEVICE', True, 'SKIPPED')]
+        target = f'/opt/lib/nls-speech/{adapter.name}'
+        run(['sudo', 'install', '-D', '-m', '755', str(adapter), f'{sim.root}{target}'])
+        sim.preload = target
     sim.use_model(SPEAKING_MODEL if sc.get('speaks') else None)
     sim.start_harness(sc['toggle_only'])
     results = []
@@ -655,6 +717,12 @@ def run_scenario(sim, name):
             ok, ev = sim.wait_events(row=arg); detail = f'rows {ev[1]}'
         elif kind == 'said_exactly':
             ok, said = sim.said_exactly(arg); detail = f'spoken {said}'
+        elif kind == 'gap':
+            text, note = arg
+            spoken, said = sim.wait_said(text, timeout=3)
+            ok = True
+            detail = (f'now spoken: {said[-4:]}; update this scenario' if spoken
+                      else f'KNOWN GAP, {note}: {text!r} not spoken')
         elif kind == 'silent':
             ok, said = sim.silent(arg); detail = f'spoken {said}'
         elif kind == 'said':

@@ -45,7 +45,7 @@ DBUS=(-I"$BREAD_UITEST/src/include" "$DBUS_INC"
       -L"${TARGETS[0]}/usr/lib" -Wl,-rpath-link,"${TARGETS[0]}/usr/lib" -Wl,--allow-shlib-undefined -ldbus-1)
 for tool in audiostub injectseq injectsweep; do
   echo "== $tool"
-  "$CC" "${ARCH[@]}" -O1 "$BREAD_UITEST/src/$tool.c" "${DBUS[@]}" -o "$OUT/$tool"
+  "$CC" "${ARCH[@]}" -O1 -pthread "$BREAD_UITEST/src/$tool.c" "${DBUS[@]}" -o "$OUT/$tool"
 done
 
 # Copy-then-rename: overwriting a running binary in place corrupts its mapped code.
