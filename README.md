@@ -63,8 +63,9 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
 | `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, refused while editing, numbers-only rejection |
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
-| `screens` | screen stack: a pushed list with rows and a text field, events carrying the screen, Exit cancelling an edit before closing, a menu over the list, the target screen closing, manual back, the root working afterwards |
-| `dialogs` | messages (dismissed by a key, timed out, with an error beep), menus (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
+| `containers` | containers as the firmware has them: one with a parent closed to it by the firmware on Exit (after Exit cancels an edit) and shown again, an askChoice dialog over it, destroy rules, `EXIT` from containers without a parent (the root too) |
+| `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
+| `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent |
@@ -92,17 +93,21 @@ Scenarios are lists of steps in `uitest.py`:
 | `('display_late', (text, seconds))` | `display` with a longer timeout |
 | `('event', 'KIND S ...')` | a runtime event: `activated S ROW`, `back S`, `closed S REASON`, `answered S ROW VALUE` |
 | `('exited', None)` | the test app closed the runtime and exited without a fault |
+| `('top', screen)` | the SDK test app's screen stack has this screen on top |
+| `('pause', None)` | send the app baker's `onPause`, as when focus moves to the menu (there is no menu app here, so a close that goes Home first waits for it) |
 | `('said', text)` / `('said', [texts])` | spoken since the last action: a phrase containing `text` (a list: one per item, in order) |
 | `('said_exactly', [texts])` | exactly these phrases, and nothing more |
 | `('silent', seconds)` | nothing spoken for that long |
 | `('gap', (text, note))` | a known gap: `text` should be spoken but isn't yet. It passes either way, and the detail says whether the gap is still there |
 | `('stress', seconds)` | continuous updates under key injection; the app must survive |
 
-The test app (`src/harness.cpp`) starts with rows 1 "First action" and 2 "Second
-action" plus toggle 10 "Test toggle" (or only the toggle). It reads commands from
-`/tmp/bread-harness.cmd` in the chroot, on its own thread as the runtime requires:
+The test app (`src/harness.cpp`, on the runtime's `brt_*` API) starts with rows 1 "First
+action" and 2 "Second action" plus toggle 10 "Test toggle" (or only the toggle). It reads
+commands from `/tmp/bread-harness.cmd` in the chroot, on its own thread as the runtime
+requires. Widget commands act on the container chosen with `use` (the root, 0, by default):
 
 ```
+use ID                          the container later widget commands act on
 label ROW TEXT                  brt_set_label
 rows ID=TEXT;ID=TEXT...         brt_set_rows
 toggle ID INITIAL LABEL|ON|OFF  brt_add_toggle
@@ -112,22 +117,40 @@ text ID FLAGS LABEL|INITIAL     brt_add_text (FLAGS 1 silent, 2 numbers only)
 settext ID VALUE                brt_set_text
 choice ID INITIAL LABEL|OPT|... brt_add_choice
 setchoice ID INDEX              brt_set_choice
-push ID FLAGS TITLE             brt_push_screen (a list; becomes the target)
-message ID TIMEOUT FEEDBACK TEXT        brt_push_message
-question ID FEEDBACK QUESTION|YES|NO    brt_push_question
-menu ID INITIAL TITLE|ID=LABEL;...      brt_push_menu
-pop ID                          brt_pop_screen
-select ID                       brt_select_screen
+container ID PARENT NAME        brt_create_container (PARENT: an id, or - for none)
+message ID PARENT TIMEOUT FEEDBACK TEXT        brt_create_message
+question ID PARENT FEEDBACK QUESTION|YES|NO    brt_create_question
+askchoice ID PARENT INITIAL NAME|ID=LABEL;...  brt_create_ask_choice
+show ID                         brt_show_container
+destroy ID                      brt_destroy_container
 speak TEXT                      brt_speak
 home                            brt_home
 quit                            brt_close and exit
 stress SECONDS                  relabel every poll, rebuild rows (and widgets) every 10th,
-                                push messages and questions
+                                show messages and questions (creating and destroying them)
 ```
 
 The test app polls with `brt_poll_event` and logs every event. When a text field or
-choice on the target screen is reported, it also logs the committed value or selected
-index.
+choice is reported, it also logs the committed value or selected index. It destroys
+dialogs numbered 100 and up (the stress dialogs) once they close.
+
+Scenarios marked `app='sdk'` run `bread-sdk-harness` instead (`src/sdk-harness.c`), on the
+Bread SDK (`app.h`) with a widget root and the root rows 1 and 2. Its commands use the SDK's
+screens:
+
+```
+rows SCREEN ID=TEXT;...                    bread_app_rows
+text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
+push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
+message SCREEN TIMEOUT FEEDBACK TEXT       bread_app_message
+ask SCREEN FEEDBACK QUESTION|YES|NO        bread_app_ask
+askchoice SCREEN INITIAL ID=LABEL;...      bread_app_ask_choice
+pop SCREEN                                 bread_app_pop
+quit                                       close and exit
+```
+
+It logs events in the same lines (`back` for the SDK's back event) and `*** top S ***`
+whenever the top of its stack changes.
 
 Text fields display as `Label ⣏value ⣹`. Dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the
 firmware's field delimiters. A lone dot 8 (`⢀`) is the editing cursor, and dots 7-8 under
@@ -271,6 +294,7 @@ first frame is the handler itself, so catch the signal in gdb instead.
 | `build.sh` | builds `src/` and stages it into the chroots |
 | `braille_decode.py` | braille cells to text |
 | `src/harness.cpp` | test app on the runtime |
+| `src/sdk-harness.c` | test app on the Bread SDK (`app.h`) |
 | `src/audiostub.c`, `src/injectseq.c`, `src/injectsweep.c` | audio stand-in, key injection, key-code sweeps |
 | `src/include/dbus/dbus-arch-deps.h` | 32-bit ARM D-Bus type definitions |
 | `chroot/` | scripts that run inside the chroot |

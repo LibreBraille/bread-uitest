@@ -1,0 +1,127 @@
+/* Test app for the Bread SDK (app.h) with a widget root. Runs INSIDE a firmware chroot.
+ *   argv[1] app name (default com.humanware.app.terminal), argv[2] activity (default 1),
+ *   argv[3] service name (default com.humanware.app.terminal)
+ * env BREAD_POLL_SECONDS=N  keep polling for N seconds (default 1)
+ * env BREAD_CMD_FILE=path   commands, one per line, appended while running
+ *                           (default /tmp/bread-harness.cmd):
+ *     rows SCREEN ID=TEXT;ID=TEXT...            bread_app_rows
+ *     text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
+ *     push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
+ *     message SCREEN TIMEOUT_MS FEEDBACK TEXT    bread_app_message
+ *     ask SCREEN FEEDBACK QUESTION|CONFIRM|CANCEL  bread_app_ask
+ *     askchoice SCREEN INITIAL ID=LABEL;ID=LABEL...   bread_app_ask_choice
+ *     pop SCREEN                                 bread_app_pop
+ *     quit                                       leave the poll loop, close, exit
+ * Starts with rows 1 "First action" and 2 "Second action" on the root (screen 0).
+ * Output lines the UI tests parse:
+ *     [harness] @T *** brt_poll: activated row R on container S ***
+ *     [harness] @T *** event KIND container S row R value V ***   (back, closed, answered)
+ *     [harness] @T *** top S ***                                   (the stack's top changed)
+ *     [harness] cmd <line> rc=N [ERR=...]
+ */
+#include "app.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+static double now_s(void) { struct timeval t; gettimeofday(&t, NULL); return t.tv_sec + t.tv_usec / 1e6; }
+
+/* "ID=TEXT;ID=TEXT" into ROWS (labels point into SPEC, which is modified). */
+static size_t parse_rows(char *spec, BrtRow *rows, size_t cap) {
+    size_t n = 0;
+    for (char *item = strtok(spec, ";"); item && n < cap; item = strtok(NULL, ";")) {
+        char *eq = strchr(item, '=');
+        if (!eq) continue;
+        *eq = 0; rows[n].id = (uint32_t)strtoul(item, NULL, 10); rows[n].label = eq + 1; n++;
+    }
+    return n;
+}
+static char *rest(char *line, int words) {   /* the text after WORDS space-separated words */
+    char *p = line;
+    for (int i = 0; i < words && p; i++) { p = strchr(p, ' '); if (p) p++; }
+    return p ? p : line + strlen(line);
+}
+static int command(BreadApp *app, char *line, int *quit) {
+    char op[32] = ""; unsigned a = 0, b = 0, c = 0;
+    sscanf(line, "%31s", op);
+    BrtRow rows[16];
+    if (!strcmp(op, "rows") && sscanf(line, "%*s %u", &a) == 1)
+        return bread_app_rows(app, a, rows, parse_rows(rest(line, 2), rows, 16));
+    if (!strcmp(op, "text") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) {
+        char *spec = rest(line, 4), *bar = strchr(spec, '|');
+        if (bar) *bar = 0;
+        return bread_app_add_text(app, a, b, spec, bar ? bar + 1 : "", c);
+    }
+    if (!strcmp(op, "push") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_push(app, a, b);
+    if (!strcmp(op, "message") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3)
+        return bread_app_message(app, a, rest(line, 4), b, (int)c);
+    if (!strcmp(op, "ask") && sscanf(line, "%*s %u %u", &a, &b) == 2) {
+        char *q = rest(line, 3), *yes = strchr(q, '|'), *no = yes ? strchr(yes + 1, '|') : NULL;
+        if (!yes || !no) return -1;
+        *yes++ = 0; *no++ = 0;
+        return bread_app_ask(app, a, q, yes, no, (int)b);
+    }
+    if (!strcmp(op, "askchoice") && sscanf(line, "%*s %u %u", &a, &b) == 2) {
+        size_t n = parse_rows(rest(line, 3), rows, 16);
+        return bread_app_ask_choice(app, a, rows, n, b);
+    }
+    if (!strcmp(op, "pop") && sscanf(line, "%*s %u", &a) == 1) return bread_app_pop(app, a);
+    if (!strcmp(op, "quit")) { *quit = 1; return 0; }
+    return -2;
+}
+int main(int argc, char **argv) {
+    const char *name = argc > 1 ? argv[1] : "com.humanware.app.terminal";
+    int activity = argc > 2 ? atoi(argv[2]) : 1;
+    const char *service = argc > 3 ? argv[3] : "com.humanware.app.terminal";
+    const char *secs = getenv("BREAD_POLL_SECONDS"), *cmdfile = getenv("BREAD_CMD_FILE");
+    if (!cmdfile) cmdfile = "/tmp/bread-harness.cmd";
+    int seconds = secs ? atoi(secs) : 1;
+    if (bread_app_abi_version() != BREAD_APP_ABI_VERSION) { fprintf(stderr, "[harness] ABI mismatch FAILED\n"); return 3; }
+    BreadAppOptions options = {name, service, activity, 20, BREAD_APP_WIDGETS};
+    BreadApp *app = bread_app_open(&options);
+    if (!app) { fprintf(stderr, "[harness] bread_app_open FAILED: %s\n", bread_app_error()); return 3; }
+    BrtRow initial[] = {{1, "First action"}, {2, "Second action"}};
+    if (bread_app_rows(app, 0, initial, 2) < 0) { fprintf(stderr, "[harness] rows FAILED: %s\n", bread_app_error()); return 3; }
+    FILE *cmds = fopen(cmdfile, "w");
+    if (cmds) { fclose(cmds); cmds = fopen(cmdfile, "r"); }
+    char partial[512] = ""; int quit = 0; uint32_t top = 0;
+    fprintf(stderr, "[harness] polling for %d s (inject keys now) ...\n", seconds);
+    for (int i = 0; i < seconds * 10 && !quit; ++i) {
+        BrtInput input;
+        if (bread_app_poll(app, 100, &input) < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());
+        BreadEvent e;
+        int got;
+        while ((got = bread_app_event(app, &e)) == 1) {
+            if (e.kind == BREAD_EVENT_ACTIVATED)
+                fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u on container %u ***\n", now_s(), e.row, e.screen);
+            else
+                fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n", now_s(),
+                        e.kind == BREAD_EVENT_BACK ? "back" : e.kind == BREAD_EVENT_CLOSED ? "closed" : "answered",
+                        e.screen, e.row, e.value);
+        }
+        if (got < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());
+        if (cmds) {
+            char buf[512]; clearerr(cmds);
+            while (fgets(buf, sizeof buf, cmds)) {
+                strncat(partial, buf, sizeof partial - strlen(partial) - 1);
+                size_t n = strlen(partial);
+                if (!n || partial[n - 1] != '\n') continue;
+                partial[n - 1] = 0;
+                char copy[512]; snprintf(copy, sizeof copy, "%s", partial);
+                int rc = command(app, copy, &quit);
+                if (rc == -2) fprintf(stderr, "[harness] cmd %s rc=-2 ERR=unknown command\n", partial);
+                else if (rc < 0) fprintf(stderr, "[harness] cmd %s rc=%d ERR=%s\n", partial, rc, bread_app_error());
+                else fprintf(stderr, "[harness] cmd %s rc=%d\n", partial, rc);
+                partial[0] = 0;
+            }
+        }
+        if (bread_app_top(app) != top) {
+            top = bread_app_top(app);
+            fprintf(stderr, "[harness] @%.3f *** top %u ***\n", now_s(), top);
+        }
+    }
+    if (cmds) fclose(cmds);
+    while (bread_app_close(app) == 1) { BrtInput ignored; (void)bread_app_poll(app, 50, &ignored); }
+    fprintf(stderr, "[harness] DONE\n");
+    return 0;
+}

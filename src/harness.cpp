@@ -17,20 +17,22 @@
  *     settext ID VALUE           brt_set_text
  *     choice ID INITIAL LABEL|OPT|OPT...   brt_add_choice
  *     setchoice ID INDEX         brt_set_choice
- *     push ID FLAGS TITLE        brt_push_screen (becomes the target)
- *     message ID TIMEOUT_MS FEEDBACK TEXT        brt_push_message
- *     question ID FEEDBACK QUESTION|CONFIRM|CANCEL  brt_push_question
- *     menu ID INITIAL TITLE|ID=LABEL;ID=LABEL...   brt_push_menu
- *     pop ID                     brt_pop_screen
- *     select ID                  brt_select_screen
+ *     use ID                     the container the widget commands above act on (default 0)
+ *     container ID PARENT TITLE  brt_create_container (PARENT: an id, or - for none)
+ *     message ID PARENT TIMEOUT_MS FEEDBACK TEXT        brt_create_message
+ *     question ID PARENT FEEDBACK QUESTION|CONFIRM|CANCEL  brt_create_question
+ *     askchoice ID PARENT INITIAL TITLE|ID=LABEL;ID=LABEL...   brt_create_ask_choice
+ *     show ID                    brt_show_container
+ *     destroy ID                 brt_destroy_container
  *     speak TEXT                 brt_speak (with the current generation as the lease)
  *     home                       brt_home
  *     quit                       leave the poll loop: brt_close, then exit
  *     stress SECONDS             relabel row 0 every poll; every 10th, rebuild the rows with a
- *                                toggle, a text field and a choice; push messages and questions
+ *                                toggle, a text field and a choice; show messages and questions
  * Output lines the UI tests parse:
- *     [harness] @T *** brt_poll: activated row N on screen S ***
- *     [harness] @T *** event KIND screen S row R value V ***   (back, closed, answered)
+ *     [harness] @T *** brt_poll: activated row N on container C ***
+ *     [harness] @T *** event KIND container C row R value V ***   (closed, exit, answered)
+ * Dialogs with ids of 100 and above (the stress dialogs) are destroyed once they close.
  *     [harness] @T *** toggle ID state A -> B ***
  *     [harness] @T *** text ID = [VALUE] ***      (after a text field's activation)
  *     [harness] @T *** choice ID = INDEX ***      (after a choice's activation)
@@ -60,14 +62,15 @@ struct Harness {
     std::vector<std::string> owned;            // label storage for brt_set_rows
     double stress_until = 0; unsigned stress_n = 0;
     bool quit = false;
-    long target = 0;                           // screen that value queries refer to (-1: closed)
+    uint32_t target = 0;                       // container the widget commands act on
     std::vector<std::vector<BrtRow>> menus; std::vector<std::vector<std::string>> menu_labels;
+    static uint32_t parent_of(const std::string &word) { return word == "-" ? BRT_NO_PARENT : std::stoul(word); }
 
     int set_rows(const std::vector<std::pair<uint32_t, std::string>> &rows) {
         std::vector<BrtRow> c; owned.clear();
         for (auto &r : rows) owned.push_back(r.second);
         for (size_t i = 0; i < rows.size(); ++i) c.push_back({rows[i].first, owned[i].c_str()});
-        int rc = brt_set_rows(rt, c.data(), c.size());
+        int rc = brt_set_rows(rt, target, c.data(), c.size());
         if (rc >= 0) toggles.clear();
         return rc;
     }
@@ -76,7 +79,7 @@ struct Harness {
         int rc = -2;
         if (op == "label") {
             size_t row; in >> row; std::string text; std::getline(in >> std::ws, text);
-            rc = brt_set_label(rt, row, text.c_str());
+            rc = brt_set_label(rt, target, row, text.c_str());
         } else if (op == "rows") {
             std::string spec; std::getline(in >> std::ws, spec);
             std::vector<std::pair<uint32_t, std::string>> rows;
@@ -90,48 +93,51 @@ struct Harness {
             uint32_t id; int initial; in >> id >> initial; std::string spec; std::getline(in >> std::ws, spec);
             std::string parts[3]; std::istringstream ps(spec);
             for (auto &p : parts) std::getline(ps, p, '|');
-            rc = brt_add_toggle(rt, id, parts[0].c_str(), parts[1].c_str(), parts[2].c_str(), initial);
+            rc = brt_add_toggle(rt, target, id, parts[0].c_str(), parts[1].c_str(), parts[2].c_str(), initial);
             if (rc >= 0) toggles[id] = -1;
         } else if (op == "set") {
             uint32_t id; int state; in >> id >> state;
-            rc = brt_set_toggle(rt, id, state);
+            rc = brt_set_toggle(rt, target, id, state);
         } else if (op == "cursor") {
             size_t index; in >> index;
-            rc = brt_set_cursor(rt, index);
+            rc = brt_set_cursor(rt, target, index);
         } else if (op == "text") {
             uint32_t id; unsigned flags; in >> id >> flags; std::string spec; std::getline(in >> std::ws, spec);
             auto bar = spec.find('|');
             std::string label = spec.substr(0, bar), initial = bar == std::string::npos ? "" : spec.substr(bar + 1);
-            rc = brt_add_text(rt, id, label.c_str(), initial.c_str(), flags);
+            rc = brt_add_text(rt, target, id, label.c_str(), initial.c_str(), flags);
         } else if (op == "settext") {
             uint32_t id; in >> id; std::string value; std::getline(in, value);
             if (!value.empty() && value[0] == ' ') value.erase(0, 1);
-            rc = brt_set_text(rt, id, value.c_str());
+            rc = brt_set_text(rt, target, id, value.c_str());
         } else if (op == "choice") {
             uint32_t id; size_t initial; in >> id >> initial; std::string spec; std::getline(in >> std::ws, spec);
             std::vector<std::string> parts; std::istringstream ps(spec); std::string part;
             while (std::getline(ps, part, '|')) parts.push_back(part);
             std::vector<const char*> options;
             for (size_t i = 1; i < parts.size(); ++i) options.push_back(parts[i].c_str());
-            rc = parts.empty() ? -1 : brt_add_choice(rt, id, parts[0].c_str(), options.data(), options.size(), initial);
+            rc = parts.empty() ? -1 : brt_add_choice(rt, target, id, parts[0].c_str(), options.data(), options.size(), initial);
         } else if (op == "setchoice") {
             uint32_t id; size_t index; in >> id >> index;
-            rc = brt_set_choice(rt, id, index);
-        } else if (op == "push") {
-            uint32_t id; unsigned flags; in >> id >> flags; std::string title; std::getline(in >> std::ws, title);
-            rc = brt_push_screen(rt, id, title.c_str(), flags);
-            if (rc >= 0) { target = id; toggles.clear(); }
+            rc = brt_set_choice(rt, target, id, index);
+        } else if (op == "use") {
+            in >> target; toggles.clear(); rc = 0;
+        } else if (op == "container") {
+            uint32_t id; std::string parent; in >> id >> parent; std::string title; std::getline(in >> std::ws, title);
+            rc = brt_create_container(rt, id, parent_of(parent), title.c_str());
         } else if (op == "message") {
-            uint32_t id; unsigned timeout; int sound; in >> id >> timeout >> sound;
+            uint32_t id; std::string parent; unsigned timeout; int sound; in >> id >> parent >> timeout >> sound;
             std::string text; std::getline(in >> std::ws, text);
-            rc = brt_push_message(rt, id, text.c_str(), timeout, sound);
+            rc = brt_create_message(rt, id, parent_of(parent), text.c_str(), timeout, sound);
         } else if (op == "question") {
-            uint32_t id; int sound; in >> id >> sound; std::string spec; std::getline(in >> std::ws, spec);
+            uint32_t id; std::string parent; int sound; in >> id >> parent >> sound;
+            std::string spec; std::getline(in >> std::ws, spec);
             std::string parts[3]; std::istringstream ps(spec);
             for (auto &part : parts) std::getline(ps, part, '|');
-            rc = brt_push_question(rt, id, parts[0].c_str(), parts[1].c_str(), parts[2].c_str(), sound);
-        } else if (op == "menu") {
-            uint32_t id; size_t initial; in >> id >> initial; std::string spec; std::getline(in >> std::ws, spec);
+            rc = brt_create_question(rt, id, parent_of(parent), parts[0].c_str(), parts[1].c_str(), parts[2].c_str(), sound);
+        } else if (op == "askchoice") {
+            uint32_t id; std::string parent; size_t initial; in >> id >> parent >> initial;
+            std::string spec; std::getline(in >> std::ws, spec);
             auto bar = spec.find('|');
             std::string title = spec.substr(0, bar), items = bar == std::string::npos ? "" : spec.substr(bar + 1);
             std::vector<std::pair<uint32_t, std::string>> rows;
@@ -143,15 +149,13 @@ struct Harness {
             menu_labels.emplace_back(); menus.emplace_back();
             for (auto &r : rows) menu_labels.back().push_back(r.second);
             for (size_t i = 0; i < rows.size(); ++i) menus.back().push_back({rows[i].first, menu_labels.back()[i].c_str()});
-            rc = brt_push_menu(rt, id, title.c_str(), menus.back().data(), menus.back().size(), initial);
-        } else if (op == "pop") {
+            rc = brt_create_ask_choice(rt, id, parent_of(parent), title.c_str(), menus.back().data(), menus.back().size(), initial);
+        } else if (op == "show") {
             uint32_t id; in >> id;
-            rc = brt_pop_screen(rt, id);
-            if (rc >= 0 && (long)id == target) target = -1;
-        } else if (op == "select") {
+            rc = brt_show_container(rt, id);
+        } else if (op == "destroy") {
             uint32_t id; in >> id;
-            rc = brt_select_screen(rt, id);
-            if (rc >= 0) { target = id; toggles.clear(); }
+            rc = brt_destroy_container(rt, id);
         } else if (op == "speak") {
             std::string text; std::getline(in >> std::ws, text);
             BrtState state{};
@@ -180,25 +184,32 @@ struct Harness {
         if (stress_n % 10 == 0) {
             rc = set_rows({{1, "Stress one " + std::to_string(stress_n)},
                            {2, "Stress two"}, {3, "Stress three"}});
-            if (rc >= 0) rc = brt_add_toggle(rt, 10, "Test toggle", "On", "Off", 0), toggles[10] = -1;
+            if (rc >= 0) rc = brt_add_toggle(rt, target, 10, "Test toggle", "On", "Off", 0), toggles[10] = -1;
             const char *speeds[] = {"Slow", "Medium", "Fast"};
-            if (rc >= 0) rc = brt_add_text(rt, 20, "Stress text", "abc", 0);
-            if (rc >= 0) rc = brt_add_choice(rt, 30, "Stress choice", speeds, 3, stress_n % 3);
+            if (rc >= 0) rc = brt_add_text(rt, target, 20, "Stress text", "abc", 0);
+            if (rc >= 0) rc = brt_add_choice(rt, target, 30, "Stress choice", speeds, 3, stress_n % 3);
         } else {
             std::string text = "Count " + std::to_string(stress_n);
-            rc = brt_set_label(rt, 0, text.c_str());
+            rc = brt_set_label(rt, target, 0, text.c_str());
         }
         // Dialogs over the rebuilding list, until 5 s before the end: messages that time out and
         // questions the injected keys answer or cancel.
         if (rc >= 0 && now_s() < stress_until - 5) {
-            if (stress_n % 15 == 0) rc = brt_push_message(rt, 100 + (stress_n / 15) % 40, "Stress note", 1500, 0);
-            if (rc >= 0 && stress_n % 40 == 0) rc = brt_push_question(rt, 200 + (stress_n / 40) % 40, "Stress?", "Yes", "No", 0);
+            uint32_t note = 100 + (stress_n / 15) % 40, question = 200 + (stress_n / 40) % 40;
+            if (stress_n % 15 == 0) {
+                rc = brt_create_message(rt, note, 0, "Stress note", 1500, 0);
+                if (rc >= 0) rc = brt_show_container(rt, note);
+            }
+            if (rc >= 0 && stress_n % 40 == 0) {
+                rc = brt_create_question(rt, question, 0, "Stress?", "Yes", "No", 0);
+                if (rc >= 0) rc = brt_show_container(rt, question);
+            }
         }
         if (rc < 0) std::fprintf(stderr, "[harness] stress update %u rc=%d ERR=%s\n", stress_n, rc, brt_error());
     }
     void report_toggles() {
         for (auto &t : toggles) {
-            int s = brt_toggle_state(rt, t.first);
+            int s = brt_toggle_state(rt, target, t.first);
             if (s < 0) continue;                 // queued: not applied yet
             if (t.second >= 0 && s != t.second)
                 std::fprintf(stderr, "[harness] @%.3f *** toggle %u state %d -> %d ***\n", now_s(), t.first, t.second, s);
@@ -230,7 +241,7 @@ int main(int argc, char **argv) {
 
     if (only && !std::strcmp(only, "1")) chk("brt_set_rows(0)", h.set_rows({}));
     else chk("brt_set_rows(2)", h.set_rows({{1, "First action"}, {2, "Second action"}}));
-    chk("brt_add_toggle(id=10)", brt_add_toggle(h.rt, 10, "Test toggle", "On", "Off", 0));
+    chk("brt_add_toggle(id=10)", brt_add_toggle(h.rt, 0, 10, "Test toggle", "On", "Off", 0));
     h.toggles[10] = -1;
     chk("brt_claim_name", brt_claim_name(h.rt, service));
     chk("brt_start", brt_start(h.rt));
@@ -245,18 +256,19 @@ int main(int argc, char **argv) {
         BrtEvent ev{}; int r = brt_poll_event(h.rt, 100, &ev);
         if (r == 1 && ev.kind == BRT_EVENT_ACTIVATED) {
             uint32_t row = ev.row;
-            std::fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u on screen %u ***\n", now_s(), row, ev.screen);
+            std::fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u on container %u ***\n", now_s(), row, ev.container);
             char value[256];
-            if ((long)ev.screen == h.target && brt_text_value(h.rt, row, value, sizeof value) >= 0)
+            if (brt_text_value(h.rt, ev.container, row, value, sizeof value) >= 0)
                 std::fprintf(stderr, "[harness] @%.3f *** text %u = [%s] ***\n", now_s(), row, value);
-            int index = (long)ev.screen == h.target ? brt_choice_value(h.rt, row) : -1;
+            int index = brt_choice_value(h.rt, ev.container, row);
             if (index >= 0) std::fprintf(stderr, "[harness] @%.3f *** choice %u = %d ***\n", now_s(), row, index);
         } else if (r == 1) {
-            const char *kind = ev.kind == BRT_EVENT_BACK ? "back" : ev.kind == BRT_EVENT_CLOSED ? "closed"
+            const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
                              : ev.kind == BRT_EVENT_ANSWERED ? "answered" : "unknown";
-            std::fprintf(stderr, "[harness] @%.3f *** event %s screen %u row %u value %d ***\n",
-                         now_s(), kind, ev.screen, ev.row, ev.value);
-            if (ev.kind == BRT_EVENT_CLOSED && (long)ev.screen == h.target) h.target = -1;
+            std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
+                         now_s(), kind, ev.container, ev.row, ev.value);
+            if (ev.container >= 100 && ev.kind != BRT_EVENT_EXIT && brt_destroy_container(h.rt, ev.container) < 0)
+                std::fprintf(stderr, "[harness] destroy %u failed: %s\n", ev.container, brt_error());
         }
         else if (r < 0) std::fprintf(stderr, "[harness] poll err: %s\n", brt_error());
         if (cmds) {

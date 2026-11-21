@@ -138,6 +138,10 @@ def bus_names(fw):
                'org.freedesktop.DBus.ListNames')
     return set(re.findall(r'"([^"]+)"', r.stdout))
 
+def harness_pids(fw):
+    """The test app's processes: bread-harness (runtime) or bread-sdk-harness (Bread SDK)."""
+    return sorted(set(sudo_pids(fw, '/usr/bin/bread-harness')) | set(sudo_pids(fw, '/usr/bin/bread-sdk-harness')))
+
 def sudo_pids(fw, match=None):
     # /proc/PID/root of root-owned processes needs privileges; ask via sudo.
     r = run(['sudo', 'python3', '-c', f'''
@@ -172,6 +176,7 @@ class Sim:
         self.mark = 0
         self.eeprom = EEPROM
         self.preload = ''          # LD_PRELOAD for the test app (e.g. nls-speech's adapter)
+        self.app = 'runtime'       # which test app: 'runtime' (bread-harness) or 'sdk'
 
     # -- environment --
     def ns(self, command):
@@ -216,7 +221,9 @@ class Sim:
         env = ('BREAD_TOGGLE_ONLY=1 ' if toggle_only else '') + f'BREAD_POLL_SECONDS={seconds}'
         if self.preload:            # as bread-app-run starts Bread apps
             env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1'
-        self.ns(f'{env} exec /usr/bin/bread-harness /usr/lib {APP} 1 > {HARNESS_LOG} 2>&1')
+        program = (f'/usr/bin/bread-sdk-harness {APP} 1 {APP}' if self.app == 'sdk'
+                   else f'/usr/bin/bread-harness /usr/lib {APP} 1')
+        self.ns(f'{env} exec {program} > {HARNESS_LOG} 2>&1')
         end = time.time() + timeout
         while time.time() < end:
             text = self.log_text()
@@ -233,7 +240,7 @@ class Sim:
             raise RuntimeError(f'{self.fw}: onResume failed: {r.stderr.strip()}')
 
     def stop_harness(self):
-        for pid in sudo_pids(self.fw, 'bread-harness'):
+        for pid in harness_pids(self.fw):
             run(['sudo', 'kill', '-9', str(pid)])
 
     # -- observation --
@@ -382,19 +389,39 @@ class Sim:
         return False, seen
 
     def wait_event(self, want, timeout=8):
-        """A runtime event the harness logged since the last mark: 'activated S R' (row R on
-        screen S), or 'back S' / 'closed S V' / 'answered S R V'."""
+        """A runtime event the harness logged since the last mark: 'activated C R' (row R in
+        container C), or 'exit C' / 'closed C V' / 'answered C R V'."""
         end = time.time() + timeout
         seen = []
         while time.time() < end:
             text = self.log_text()[self.mark:]
-            seen = [f'activated {s} {r}' for r, s in re.findall(r'activated row (\d+) on screen (\d+)', text)]
-            for kind, scr, row, value in re.findall(r'event (\w+) screen (\d+) row (\d+) value (-?\d+)', text):
-                seen.append({'back': f'back {scr}', 'closed': f'closed {scr} {value}'}.get(kind, f'{kind} {scr} {row} {value}'))
+            seen = [f'activated {c} {r}' for r, c in re.findall(r'activated row (\d+) on container (\d+)', text)]
+            for kind, c, row, value in re.findall(r'event (\w+) container (\d+) row (\d+) value (-?\d+)', text):
+                seen.append({'exit': f'exit {c}', 'back': f'back {c}',
+                             'closed': f'closed {c} {value}'}.get(kind, f'{kind} {c} {row} {value}'))
             if want in seen:
                 return True, seen
             time.sleep(0.4)
         return False, seen
+
+    def pause(self):
+        """What baker sends the app when focus moves to the menu (onPause). The simulator has
+        no menu app, so a close that went Home first (bread_app_close) waits for this."""
+        r = chroot(self.fw, '/usr/bin/dbus-send', '--system', '--print-reply', f'--dest={APP}',
+                   '/appFocusManagement', 'hwcommon.appFocusManagement.onPause', 'int32:0')
+        return not r.returncode, r.stderr.strip() or 'paused'
+
+    def wait_top(self, want, timeout=8):
+        """The SDK test app's screen stack has WANT on top (its latest 'top' report)."""
+        end = time.time() + timeout
+        top = None
+        while time.time() < end:
+            tops = re.findall(r'\*\*\* top (\d+) \*\*\*', self.log_text())
+            top = int(tops[-1]) if tops else 0
+            if top == want:
+                return True, top
+            time.sleep(0.4)
+        return False, top
 
     def wait_exit(self, timeout=30):
         """The harness left its loop and closed the runtime cleanly."""
@@ -404,7 +431,7 @@ class Sim:
             bad = [w for w in ('Segmentation', 'Aborted', 'terminate called', 'signal 11') if w in log]
             if bad:
                 return False, f'faults {bad}'
-            if '[harness] DONE' in log and not sudo_pids(self.fw, 'bread-harness'):
+            if '[harness] DONE' in log and not harness_pids(self.fw):
                 return True, 'closed cleanly'
             time.sleep(0.5)
         return False, 'still running'
@@ -446,9 +473,13 @@ class Sim:
 #        ('reject', line)             live-update command that must fail (rc=-1)
 #        ('noreport', seconds)        no activation reported since the last action, for this long
 #        ('sleep', seconds)           wait
-#        ('event', 'KIND S ...')      runtime event since the last action: 'activated S ROW',
-#                                     'back S', 'closed S REASON', 'answered S ROW VALUE'
+#        ('event', 'KIND C ...')      runtime event since the last action: 'activated C ROW',
+#                                     'exit C', 'closed C REASON', 'answered C ROW VALUE'
 #        ('exited', None)             the test app closed the runtime and exited without a fault
+#        ('top', screen)              the SDK test app's screen stack has this screen on top
+#        ('pause', None)              baker's onPause, as when focus moves to the menu
+# Scenarios with app='sdk' run bread-sdk-harness (the Bread SDK, app.h, with a widget root);
+# its events use the same lines, with 'back' for BREAD_EVENT_BACK.
 #        ('said', text | [texts])     spoken since the last action: a phrase containing text (a list:
 #                                     phrases containing each, in that order)
 #        ('said_exactly', [texts])    exactly these phrases were spoken since the last action
@@ -538,11 +569,13 @@ SCENARIOS = {
         ('press', 'prev'), ('display', 'Alpha'),
         ('press', 'enter'), ('activated', 1),
     ]),
-    # Screen stack: push, events carry the screen, Exit closes (but cancels an edit first),
-    # manual back, stacking order, the target screen, and the root still working afterwards.
-    'screens': dict(toggle_only=False, steps=[
+    # Containers as the firmware has them: a container with a parent is closed to it by the
+    # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
+    # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
+    'containers': dict(toggle_only=False, steps=[
         ('display', 'First action'),
-        ('cmd', 'push 5 0 Settings'), ('cmd', 'rows 51=Alpha;52=Beta'), ('cmd', 'text 60 0 Name|Bob'),
+        ('cmd', 'container 5 0 Settings'), ('cmd', 'use 5'),
+        ('cmd', 'rows 51=Alpha;52=Beta'), ('cmd', 'text 60 0 Name|Bob'), ('cmd', 'show 5'),
         ('display', 'Alpha'),
         ('press', 'next'), ('display', 'Beta'), ('press', 'enter'), ('event', 'activated 5 52'),
         ('press', 'next'), ('display', 'Name ⣏Bob ⣹'),
@@ -550,47 +583,59 @@ SCENARIOS = {
         ('display', 'Name ⣏Bob ⣹'), ('noreport', 1),
         ('press', 'enter'), ('type', 'al'), ('press', 'enter'),
         ('event', 'activated 5 60'), ('text', (60, 'al')),
-        ('cmd', 'menu 9 0 Sort by|1=Name;2=Date'),                      # a menu over the list
+        ('cmd', 'askchoice 9 5 0 Sort by|1=Name;2=Date'), ('cmd', 'show 9'),
         ('display', 'Name'), ('press', 'next'), ('press', 'enter'),
-        ('event', 'answered 9 2 1'), ('display', ['Alpha', 'Beta', 'Name ⣏al ⣹']),   # back on screen 5
-        ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'First action'),
-        ('reject', 'rows 1=Gone'),                                      # target closed
-        ('cmd', 'select 0'), ('cmd', 'label 0 Root again'), ('display', 'Root again'),
-        ('cmd', 'push 6 1 Manual'), ('cmd', 'rows 1=Stay'), ('display', 'Stay'),
-        ('press', 'exit'), ('event', 'back 6'), ('stable', 'Stay'),     # the app decides
-        ('cmd', 'pop 6'), ('display', 'Root again'),
+        ('event', 'answered 9 2 1'), ('display', ['Alpha', 'Beta', 'Name ⣏al ⣹']),   # back in 5
+        ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'First action'),   # to its parent
+        ('cmd', 'show 5'), ('display', ['Alpha', 'Beta', 'Name ⣏al ⣹']),            # not destroyed
+        ('reject', 'destroy 5'),                                        # it has a child (9)
+        ('cmd', 'destroy 9'), ('cmd', 'show 0'), ('display', 'First action'),
+        ('cmd', 'destroy 5'), ('reject', 'rows 1=Gone'),                # 5 is gone
+        ('cmd', 'use 0'), ('cmd', 'label 0 Root again'), ('display', 'Root again'),
+        ('cmd', 'container 6 - Manual'), ('cmd', 'use 6'), ('cmd', 'rows 1=Stay'), ('cmd', 'show 6'),
+        ('display', 'Stay'),
+        ('press', 'exit'), ('event', 'exit 6'), ('stable', 'Stay'),    # no parent: the app decides
+        ('cmd', 'show 0'), ('display', 'Root again'), ('cmd', 'destroy 6'),
+        ('press', 'exit'), ('event', 'exit 0'),                        # nor has the root
+        ('reject', 'destroy 0'),
         ('press', 'enter'), ('event', 'activated 0 1'),
     ]),
+    # The firmware's dialogs without blocking: shown over a parent, answered or dismissed back to
+    # it, then destroyed by the app.
     'dialogs': dict(toggle_only=False, steps=[
         ('display', 'First action'),
-        ('cmd', 'message 7 0 0 Saved settings'), ('display', 'Saved settings'),
-        ('press', 'enter'), ('event', 'closed 7 0'), ('display', 'First action'),
-        ('cmd', 'message 8 2000 6 Download failed'), ('display', 'Download failed'),   # error beep
-        ('event', 'closed 8 1'), ('display', 'First action'),          # timed out
-        ('cmd', 'menu 9 1 Sort by|1=Name;2=Date;3=Size'), ('display', 'Date'),
+        ('cmd', 'message 7 0 0 0 Saved settings'), ('cmd', 'show 7'), ('display', 'Saved settings'),
+        ('press', 'enter'), ('event', 'closed 7 0'), ('display', 'First action'), ('cmd', 'destroy 7'),
+        ('cmd', 'message 8 0 2000 6 Download failed'), ('cmd', 'show 8'),    # error beep
+        ('display', 'Download failed'), ('event', 'closed 8 1'), ('display', 'First action'),
+        ('cmd', 'show 8'), ('display', 'Download failed'),             # again: its timeout restarts
+        ('event', 'closed 8 1'), ('display', 'First action'), ('cmd', 'destroy 8'),
+        ('cmd', 'askchoice 9 0 1 Sort by|1=Name;2=Date;3=Size'), ('cmd', 'show 9'), ('display', 'Date'),
         ('press', 'next'), ('display', 'Size'), ('press', 'enter'),
-        ('event', 'answered 9 3 2'), ('display', 'First action'),
-        ('cmd', 'menu 10 0 Again|1=One;2=Two'), ('display', 'One'),
-        ('press', 'exit'), ('event', 'closed 10 0'), ('display', 'First action'),
-        ('cmd', 'question 20 0 Delete this book?|Delete|Keep'), ('display', 'Delete this book?'),
+        ('event', 'answered 9 3 2'), ('display', 'First action'), ('cmd', 'destroy 9'),
+        ('cmd', 'askchoice 10 0 0 Again|1=One;2=Two'), ('cmd', 'show 10'), ('display', 'One'),
+        ('press', 'exit'), ('event', 'closed 10 0'), ('display', 'First action'), ('cmd', 'destroy 10'),
+        ('cmd', 'question 20 0 0 Delete this book?|Delete|Keep'), ('cmd', 'show 20'),
+        ('display', 'Delete this book?'),
         ('press', 'next'), ('display', 'Delete'), ('press', 'enter'),
-        ('event', 'answered 20 0 1'), ('display', 'First action'),
-        ('cmd', 'question 21 0 Overwrite?|Yes|No'), ('display', 'Overwrite?'),
-        ('press', 'exit'), ('event', 'answered 21 0 0'), ('display', 'First action'),
-        ('cmd', 'question 22 0 Leave?|Yes|No'),
+        ('event', 'answered 20 0 1'), ('display', 'First action'), ('cmd', 'destroy 20'),
+        ('cmd', 'question 21 0 0 Overwrite?|Yes|No'), ('cmd', 'show 21'), ('display', 'Overwrite?'),
+        ('press', 'exit'), ('event', 'answered 21 0 0'), ('display', 'First action'), ('cmd', 'destroy 21'),
+        ('cmd', 'question 22 0 0 Leave?|Yes|No'), ('cmd', 'show 22'),
         ('press', 'next'), ('press', 'next'), ('display', 'No'), ('press', 'enter'),
         ('event', 'answered 22 0 0'), ('display', 'First action'),
-        ('reject', 'pop 0'),                                            # the root stays
+        ('reject', 'message 23 - 0 0 Orphan'),                         # a dialog needs a parent
         ('press', 'enter'), ('event', 'activated 0 1'),
     ]),
-    # Leaving with dialogs open: Home with a question up, then closing the app with a stack of
-    # screens (a list with a choice row's firmware list open, a message on top) still showing.
+    # Leaving with dialogs open: Home with a question showing over a message over a list whose
+    # choice row's firmware list is open, then closing the app.
     'lifecycle': dict(toggle_only=False, steps=[
         ('display', 'First action'),
-        ('cmd', 'push 5 0 Settings'), ('cmd', 'choice 30 0 Speed|Slow|Fast'), ('display', 'Speed: Slow'),
+        ('cmd', 'container 5 0 Settings'), ('cmd', 'use 5'), ('cmd', 'choice 30 0 Speed|Slow|Fast'),
+        ('cmd', 'show 5'), ('display', 'Speed: Slow'),
         ('press', 'enter'), ('display', 'Slow'),                       # its firmware list is open
-        ('cmd', 'message 7 0 0 Busy'), ('display', 'Busy'),
-        ('cmd', 'question 20 0 Quit?|Yes|No'), ('display', 'Quit?'),
+        ('cmd', 'message 7 5 0 0 Busy'), ('cmd', 'show 7'), ('display', 'Busy'),
+        ('cmd', 'question 20 7 0 Quit?|Yes|No'), ('cmd', 'show 20'), ('display', 'Quit?'),
         ('cmd', 'home'), ('sleep', 2),
         ('cmd', 'quit'), ('exited', None),
     ]),
@@ -610,21 +655,22 @@ SCENARIOS = {
         ('press', 'next'), ('said', 'Fast'),
         ('press', 'enter'), ('event', 'activated 0 30'), ('said', 'Speed: Fast'),
         ('cmd', 'label 0 Renamed'), ('silent', 2),                 # an unfocused row: nothing
-        ('cmd', 'message 7 0 0 Saved settings'), ('said', 'Saved settings'),
+        ('cmd', 'message 7 0 0 0 Saved settings'), ('cmd', 'show 7'), ('said', 'Saved settings'),
         ('press', 'enter'), ('said', 'Speed: Fast'),
-        ('cmd', 'question 21 0 Delete this book?|Delete|Keep'), ('said', 'Delete this book?'),
+        ('cmd', 'question 21 0 0 Delete this book?|Delete|Keep'), ('cmd', 'show 21'),
+        ('said', 'Delete this book?'),
         ('press', 'next'), ('said', 'Delete'),
         ('press', 'exit'), ('said', 'Speed: Fast'),
-        ('cmd', 'menu 9 1 Sort by|1=Name;2=Date'), ('said', 'Date'),
+        ('cmd', 'askchoice 9 0 1 Sort by|1=Name;2=Date'), ('cmd', 'show 9'), ('said', 'Date'),
         ('press', 'enter'), ('event', 'answered 9 2 1'), ('said', 'Speed: Fast'),
-        ('cmd', 'push 5 0 Settings'), ('cmd', 'rows 51=Alpha;52=Beta'),
-        ('said_exactly', ['Alpha']),                               # once, not twice
+        ('cmd', 'container 5 0 Settings'), ('cmd', 'use 5'), ('cmd', 'rows 51=Alpha;52=Beta'),
+        ('cmd', 'show 5'), ('said_exactly', ['Alpha']),           # once, not twice
         ('press', 'exit'), ('said', 'Speed: Fast'),
         ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
     ]),
     # The NLS eReader with Cellshock's nls-speech: the real adapter preloaded into the test app,
-    # as bread-app-run does. Same wording as the firmware path except two gaps in the adapter
-    # (to be fixed in nls-speech): toggles and text fields say only their label.
+    # as bread-app-run does. Same wording as the firmware path except gaps in the adapter (to be
+    # fixed in nls-speech): toggles and text fields say only their label.
     'nls-speech': dict(toggle_only=False, nls_speech=True, steps=[
         ('display', 'First action'),
         ('press', 'next'), ('said', 'Second action'),
@@ -636,34 +682,61 @@ SCENARIOS = {
         ('press', 'next'), ('said', 'Name'),
         ('gap', ('Bob', 'a text field does not say its value')),
         ('press', 'enter'), ('type', 'al'), ('said', 'Bob'),      # typing over the selection says it
-        ('press', 'enter'), ('event', 'activated 0 20'), ('said', 'First action'),
+        ('press', 'enter'), ('event', 'activated 0 20'), ('said', 'First action'),   # commit moves on
         ('cmd', 'choice 30 1 Speed|Slow|Medium|Fast'),
         ('press', 'prev'), ('said', 'Speed: Medium'),
-        ('press', 'enter'), ('said', 'Medium'),
+        ('press', 'enter'), ('said', 'Medium'),                    # the firmware's list
         ('press', 'next'), ('said', 'Fast'),
         ('press', 'enter'), ('event', 'activated 0 30'), ('said', 'Speed: Fast'),
-        ('cmd', 'label 0 Renamed'), ('silent', 2),
-        ('cmd', 'message 7 0 0 Saved settings'), ('said', 'Saved settings'),
+        ('cmd', 'label 0 Renamed'), ('silent', 2),                 # an unfocused row: nothing
+        ('cmd', 'message 7 0 0 0 Saved settings'), ('cmd', 'show 7'), ('said', 'Saved settings'),
         ('press', 'enter'), ('said', 'Speed: Fast'),
-        ('cmd', 'question 21 0 Delete this book?|Delete|Keep'), ('said', 'Delete this book?'),
+        ('cmd', 'question 21 0 0 Delete this book?|Delete|Keep'), ('cmd', 'show 21'),
+        ('said', 'Delete this book?'),
         ('press', 'next'), ('said', 'Delete'),
         ('press', 'exit'), ('said', 'Speed: Fast'),
-        ('cmd', 'menu 9 1 Sort by|1=Name;2=Date'), ('said', 'Date'),
+        ('cmd', 'askchoice 9 0 1 Sort by|1=Name;2=Date'), ('cmd', 'show 9'), ('said', 'Date'),
         ('press', 'enter'), ('event', 'answered 9 2 1'), ('said', 'Speed: Fast'),
-        ('cmd', 'push 5 0 Settings'), ('cmd', 'rows 51=Alpha;52=Beta'),
-        ('said_exactly', ['Alpha']),
+        ('cmd', 'container 5 0 Settings'), ('cmd', 'use 5'), ('cmd', 'rows 51=Alpha;52=Beta'),
+        ('cmd', 'show 5'), ('said_exactly', ['Alpha']),           # once, not twice
         ('press', 'exit'), ('said', 'Speed: Fast'),
         ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
     ]),
     # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
-    # so does brt_speak. (Cellshock's nls-speech package adds speech; not simulated here yet.)
+    # so does brt_speak. Cellshock's nls-speech package adds speech (the nls-speech scenario).
     'silence': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('press', 'next'), ('display', 'Second action'), ('silent', 2),
-        ('cmd', 'message 7 0 0 Saved settings'), ('display', 'Saved settings'), ('silent', 2),
-        ('press', 'enter'), ('cmd', 'question 21 0 Delete?|Delete|Keep'), ('display', 'Delete?'),
+        ('cmd', 'message 7 0 0 0 Saved settings'), ('cmd', 'show 7'), ('display', 'Saved settings'),
+        ('silent', 2), ('press', 'enter'),
+        ('cmd', 'question 21 0 0 Delete?|Delete|Keep'), ('cmd', 'show 21'), ('display', 'Delete?'),
         ('silent', 2), ('press', 'exit'),
         ('cmd', 'speak Hello from the app'), ('silent', 2),
+    ]),
+    # The Bread SDK's screen stack (app.h) over a widget root: pushed screens and dialogs are
+    # closed by the firmware or answered, and the SDK pops and destroys them; manual back; pop.
+    'sdk': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('display', 'Second action'), ('press', 'enter'), ('event', 'activated 0 2'),
+        ('cmd', 'push 5 0'), ('cmd', 'rows 5 51=Alpha;52=Beta'), ('cmd', 'text 5 60 0 Name|Bob'),
+        ('display', 'Alpha'), ('top', 5),
+        ('press', 'next'), ('press', 'enter'), ('event', 'activated 5 52'),
+        ('cmd', 'askchoice 9 1 1=Name;2=Date'), ('display', 'Date'), ('top', 9),
+        ('press', 'enter'), ('event', 'answered 9 2 1'), ('top', 5), ('display', ['Alpha', 'Beta']),
+        ('cmd', 'ask 20 0 Discard changes?|Discard|Keep'), ('display', 'Discard changes?'), ('top', 20),
+        ('press', 'exit'), ('event', 'answered 20 0 0'), ('top', 5),
+        ('cmd', 'message 7 0 0 Saved'), ('display', 'Saved'),
+        ('press', 'enter'), ('event', 'closed 7 0'), ('top', 5),
+        ('press', 'exit'), ('event', 'closed 5 0'), ('top', 0),          # the firmware closed it
+        ('display', 'Second action'),
+        ('cmd', 'push 5 0'), ('cmd', 'rows 5 1=Reused'), ('display', 'Reused'),   # destroyed: id free
+        ('cmd', 'push 6 1'), ('cmd', 'rows 6 1=Manual'), ('display', 'Manual'), ('top', 6),
+        ('press', 'exit'), ('event', 'back 6'), ('stable', 'Manual'),    # the app decides
+        ('cmd', 'pop 5'), ('display', 'Second action'), ('top', 0),      # 5 and 6 above it
+        ('cmd', 'message 8 1500 0 Note'), ('display', 'Note'), ('event', 'closed 8 1'), ('top', 0),
+        ('press', 'exit'), ('event', 'back 0'),                          # Exit on the root
+        ('reject', 'pop 0'),
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),   # it went Home first
     ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
@@ -680,6 +753,7 @@ def run_scenario(sim, name):
     if sc.get('speaks') and not EEPROM:
         return [('needs EEPROM (speech needs a device model with TTS)', True, 'SKIPPED')]
     sim.preload = ''
+    sim.app = sc.get('app', 'runtime')
     if sc.get('nls_speech'):
         adapter = nls_speech_adapter()
         if sim.fw not in NLS_SPEECH_FIRMWARES:
@@ -729,6 +803,10 @@ def run_scenario(sim, name):
             ok, said = sim.wait_said(arg); detail = f'spoken {said[-6:]}'
         elif kind == 'event':
             ok, seen = sim.wait_event(arg); detail = f'events {seen}'
+        elif kind == 'pause':
+            ok, detail = sim.pause()
+        elif kind == 'top':
+            ok, top = sim.wait_top(arg); detail = f'top {top}'
         elif kind == 'exited':
             ok, detail = sim.wait_exit()
         elif kind in ('text', 'choice'):
