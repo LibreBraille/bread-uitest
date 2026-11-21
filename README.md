@@ -183,3 +183,7 @@ first frame is the handler itself, so catch the signal in gdb instead.
 | `chroot/` | scripts that run inside the chroot |
 | `scripts/` | setup, toolchain, binfmt, EEPROM, gdb helpers |
 | `work/` | gitignored: toolchain, chroots, EEPROM, outputs |
+
+## License
+
+MIT, like cellshock. See [LICENSE](LICENSE).
