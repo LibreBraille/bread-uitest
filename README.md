@@ -60,7 +60,9 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `toggle` | toggle row: activation flips state, label follows, activation reported |
 | `rows` | navigation between action rows and a toggle; activating each |
 | `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
-| `stress` | 30 s of continuous relabels and rebuilds under constant key injection |
+| `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, refused while editing, numbers-only rejection |
+| `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
+| `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) under constant key injection |
 
 ### Writing scenarios
 
@@ -74,6 +76,13 @@ Scenarios are lists of steps in `uitest.py`:
 | `('cmd', line)` | send a live-update command to the test app; it must succeed |
 | `('state', 0/1)` or `('state', (id, 0/1))` | a toggle (default id 10) reached that state |
 | `('activated', id)` | `brt_poll` reported that row |
+| `('type', text)` | type text in computer braille |
+| `('text', (id, value))` | a text field committed `value` (logged when its row is reported) |
+| `('choice', (id, index))` | a choice reported option `index` |
+| `('reject', line)` | a live-update command that must fail |
+| `('noreport', seconds)` | no row reported for that long |
+| `('sleep', seconds)` | wait |
+| `('display_late', (text, seconds))` | `display` with a longer timeout |
 | `('stress', seconds)` | continuous updates under key injection; the app must survive |
 
 The test app (`src/harness.cpp`) starts with rows 1 "First action" and 2 "Second
@@ -85,8 +94,21 @@ label ROW TEXT                  brt_set_label
 rows ID=TEXT;ID=TEXT...         brt_set_rows
 toggle ID INITIAL LABEL|ON|OFF  brt_add_toggle
 set ID STATE                    brt_set_toggle
-stress SECONDS                  relabel every poll, rebuild rows every 10th
+cursor INDEX                    brt_set_cursor
+text ID FLAGS LABEL|INITIAL     brt_add_text (FLAGS 1 silent, 2 numbers only)
+settext ID VALUE                brt_set_text
+choice ID INITIAL LABEL|OPT|... brt_add_choice
+setchoice ID INDEX              brt_set_choice
+stress SECONDS                  relabel every poll, rebuild rows (and widgets) every 10th
 ```
+
+When a text field or choice is reported, the harness also logs its committed value or
+selected index.
+
+Text fields display as `Label ⣏value ⣹`. Dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the
+firmware's field delimiters. A lone dot 8 (`⢀`) is the editing cursor, and dots 7-8 under
+letters mark selected text. Entering edit mode selects the whole value, so typing
+replaces it.
 
 ## How it works
 
@@ -116,6 +138,11 @@ then arrives as `type 2`, state 255, code `0xF800 | dot bits` (dot n = bit n−1
 | `enter` | Space+dot8 | Enter / Confirm (activates) |
 | `next` | Space+dot4 | NextLine |
 | `prev` | Space+dot1 | PrevLine |
+| `exit` | Space+dots1-5 (Space+E) | Exit: cancels an edit, closes a choice list; nothing on the app's own list |
+
+Typed characters (`('type', text)`) are sent the way the device sends them: the dot keys
+down and up, then `type 1`, state 1, with the Unicode braille pattern `0x2800 | dots` as
+the code.
 
 `space+dotsNNN` builds any other Space chord.
 

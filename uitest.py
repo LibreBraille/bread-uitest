@@ -61,12 +61,21 @@ def space_chord(*dots):
     seq += [f'2:255:{0xF800 | dot_bits(dots)}', f'0:0:{SPACE}']
     return seq
 
+def char_chord(bits):
+    """A typed braille character: the dot keys down and up, then type 1 / state 1 with the
+    Unicode braille pattern (0x2800 | dots). Captured from a 3.1.0 device."""
+    dots = [d for d in range(1, 9) if bits >> (d - 1) & 1]
+    return ([f'0:1:{DOT[d]}' for d in dots] + [f'0:0:{DOT[d]}' for d in reversed(dots)]
+            + [f'1:1:{0x2800 | bits}'])
+
 KEYS = {
     # Verified in the sim: activates a focused toggle (computer braille Enter).
     'enter': space_chord(8),
     # From keymaps (NextLine=Dots49, PrevLine=Dots19) and seen in the device capture.
     'next': space_chord(4),
     'prev': space_chord(1),
+    # Exit=Dots159 (Space+E) in keymap_ui_toolbox.xml: cancels an edit, closes a choice list.
+    'exit': space_chord(1, 5),
 }
 def key_seq(name):
     if name in KEYS:
@@ -211,6 +220,22 @@ class Sim:
         if r.returncode:
             raise RuntimeError(f'injectseq failed: {r.stderr.strip()}')
 
+    def type_text(self, text):
+        """Type text in computer braille (the chroot's input grade), one injection for all of it."""
+        cells = {c: m for m, c in self.bd.m2c.items()}
+        seq = []
+        for ch in text:
+            if ch == ' ':
+                seq += space_chord()
+            elif ch in cells:
+                seq += char_chord(cells[ch])
+            else:
+                raise ValueError(f'no computer-braille cell for {ch!r}')
+        self.set_mark()
+        r = chroot(self.fw, '/usr/bin/injectseq', str(SRC), *seq)
+        if r.returncode:
+            raise RuntimeError(f'injectseq failed: {r.stderr.strip()}')
+
     def command(self, line, timeout=20):
         """Append a live-update command for the harness; wait for its 'cmd ... rc=' ack."""
         self.set_mark()
@@ -256,15 +281,31 @@ class Sim:
             time.sleep(0.4)
         return False, self.events()
 
+    def wait_value(self, kind, ident, want, timeout=8):
+        """A text field's committed value / a choice's index, as the harness logged it after
+        the row's activation (the latest report since the last mark)."""
+        pattern = rf'text {ident} = \[(.*?)\] \*\*\*' if kind == 'text' else rf'choice {ident} = (\d+) '
+        end = time.time() + timeout
+        seen = []
+        while time.time() < end:
+            seen = re.findall(pattern, self.log_text()[self.mark:])
+            if seen and seen[-1] == str(want):
+                return True, seen
+            time.sleep(0.4)
+        return False, seen
+
     def stress(self, seconds):
         """Harness relabels/rebuilds continuously while we inject keys as fast as we can."""
         ok, detail = self.command(f'stress {seconds}')
         if not ok:
             return False, detail
-        keys = ['next', 'next', 'prev', 'enter', 'next', 'prev', 'prev', 'enter']
+        # Enter opens choice lists and edit mode on the rebuilt rows; Exit closes/cancels them
+        # (on the app's own list it does nothing). It ends on Exit so the list is current.
+        keys = ['next', 'next', 'prev', 'enter', 'next', 'enter', 'prev', 'exit', 'prev', 'enter', 'exit']
         end = time.time() + seconds; n = 0
         while time.time() < end:
             self.press(keys[n % len(keys)]); n += 1
+        self.press('exit')
         deadline = time.time() + 60
         while time.time() < deadline and 'stress done' not in self.log_text():
             time.sleep(1)
@@ -279,10 +320,21 @@ class Sim:
 # Steps: ('display', text | [texts])  display shows (one of) this, within 10 s
 #        ('stable', text)             display stays exactly this for 3 s
 #        ('press', key)               inject a key
+#        ('type', text)               type text in computer braille
 #        ('cmd', line)                live-update command to the harness (must ack rc>=0)
 #        ('state', 0|1 | (id, 0|1))   toggle reached this state (id defaults to 10)
 #        ('activated', row_id)        brt_poll reported this row
+#        ('text', (id, value))        a text field committed this value (logged on its activation)
+#        ('choice', (id, index))      a choice reported this selection (logged on its activation)
 #        ('stress', seconds)          harness updates continuously under key injection
+#        ('reject', line)             live-update command that must fail (rc=-1)
+#        ('noreport', seconds)        no activation reported since the last action, for this long
+#        ('sleep', seconds)           wait
+#        ('display_late', (text, s))  like display, with a longer timeout
+#
+# Edit fields show as "Label ⣏value ⣹": dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the firmware's field
+# delimiters, a lone dot 8 (⢀) is the editing cursor, and dots 7-8 under a letter mark selected
+# text (entering edit mode selects the whole value, so typing replaces it).
 SCENARIOS = {
     'toggle': dict(toggle_only=True, steps=[
         ('display', 'Test toggle: Off'),
@@ -313,6 +365,52 @@ SCENARIOS = {
         ('press', 'prev'), ('display', 'Beta'),
         ('press', 'enter'), ('activated', 2),
     ]),
+    'text': dict(toggle_only=True, steps=[
+        ('display', 'Test toggle: Off'),
+        ('cmd', 'text 20 0 Name|Bob'),
+        ('press', 'next'), ('display', 'Name ⣏Bob ⣹'),
+        ('press', 'enter'), ('display', 'Name ⣏⣃⢕⢃ ⣹'),                    # editing, all selected
+        ('type', 'al'), ('display', 'Name ⣏al⢀⣹'),
+        ('press', 'enter'), ('activated', 20), ('text', (20, 'al')),
+        ('display', 'Test toggle: Off'),                     # commit moves on (firmware moveNext)
+        ('press', 'prev'), ('display', 'Name ⣏al ⣹'),
+        ('press', 'enter'), ('type', 'zz'), ('display', 'Name ⣏zz⢀⣹'),
+        ('press', 'exit'), ('display', 'Name ⣏al ⣹'), ('noreport', 2),  # cancel restores
+        ('cmd', 'settext 20 Carol'), ('display', 'Name ⣏Carol ⣹'),     # app-set value
+        ('press', 'enter'), ('display', 'Name ⣏⣉⢁⢗⢕⢇ ⣹'),
+        ('reject', 'settext 20 Dave'),                       # refused while the user edits
+        ('press', 'exit'), ('display', 'Name ⣏Carol ⣹'),
+        ('cmd', 'text 21 2 PIN|12'),                         # numbers only
+        ('press', 'next'), ('display', 'PIN ⣏12 ⣹'),
+        ('press', 'enter'), ('type', '4a'), ('display', 'PIN ⣏4a⢀⣹'),
+        # The firmware refuses the commit with a message. 3.1 drops out of edit mode while it
+        # shows (the runtime then restores the committed value); 2.6 stays in edit mode.
+        ('press', 'enter'), ('display_late', (['PIN ⣏12 ⣹', 'PIN ⣏⢲⢁ ⣹'], 20)),
+        ('press', 'exit'), ('display', 'PIN ⣏12 ⣹'), ('noreport', 1),
+        ('press', 'enter'), ('type', '42'), ('press', 'enter'),
+        ('activated', 21), ('text', (21, '42')),
+    ]),
+    'choice': dict(toggle_only=True, steps=[
+        ('display', 'Test toggle: Off'),
+        ('cmd', 'choice 30 1 Speed|Slow|Medium|Fast'),
+        ('press', 'next'), ('display', 'Speed: Medium'),
+        ('press', 'enter'), ('display', 'Medium'),          # the firmware's list, on the current one
+        ('press', 'next'), ('display', 'Fast'),
+        ('press', 'enter'), ('activated', 30), ('choice', (30, 2)), ('display', 'Speed: Fast'),
+        ('press', 'enter'), ('display', 'Fast'),
+        ('press', 'exit'), ('display', 'Speed: Fast'), ('noreport', 2),   # closed unchanged
+        ('cmd', 'setchoice 30 0'), ('display', 'Speed: Slow'),
+        ('cmd', 'cursor 0'), ('display', 'Test toggle: Off'),
+        ('cmd', 'cursor 1'), ('display', 'Speed: Slow'),
+        # Rebuild while the list is open, then choose after the 10 s grace: the list points at
+        # the removed row, which must stay alive until the app's own list is current again.
+        ('press', 'enter'), ('display', 'Slow'),
+        ('cmd', 'rows 1=Alpha;2=Beta'), ('sleep', 12),
+        ('press', 'next'), ('display', 'Medium'),
+        ('press', 'enter'), ('display', 'Beta'),
+        ('press', 'prev'), ('display', 'Alpha'),
+        ('press', 'enter'), ('activated', 1),
+    ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('stress', 30),
@@ -329,16 +427,28 @@ def run_scenario(sim, name):
     for kind, arg in sc['steps']:
         if kind == 'press':
             sim.press(arg); ok, detail = True, ''
+        elif kind == 'type':
+            sim.type_text(arg); ok, detail = True, ''
         elif kind == 'display':
             ok, got = sim.wait_display(arg); detail = f'got {got!r}'
+        elif kind == 'display_late':     # (text, seconds): for screens that need longer
+            ok, got = sim.wait_display(arg[0], arg[1]); detail = f'got {got!r}'
         elif kind == 'stable':
             ok, got = sim.display_stable(arg); detail = f'got {got!r}'
         elif kind == 'cmd':
             ok, detail = sim.command(arg)
+        elif kind == 'reject':
+            ok, detail = sim.command(arg); ok = not ok and detail.startswith('rc=-1')
+        elif kind == 'sleep':
+            time.sleep(arg); ok, detail = True, ''
+        elif kind == 'noreport':
+            time.sleep(arg); rows = sim.events()[1]; ok, detail = not rows, f'rows {rows}'
         elif kind == 'state':
             ok, ev = sim.wait_events(state=arg); detail = f'toggles {ev[0]}'
         elif kind == 'activated':
             ok, ev = sim.wait_events(row=arg); detail = f'rows {ev[1]}'
+        elif kind in ('text', 'choice'):
+            ok, seen = sim.wait_value(kind, *arg); detail = f'reported {seen}'
         elif kind == 'stress':
             ok, detail = sim.stress(arg)
         else:
