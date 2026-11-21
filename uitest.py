@@ -569,6 +569,32 @@ SCENARIOS = {
         ('press', 'prev'), ('display', 'Alpha'),
         ('press', 'enter'), ('activated', 1),
     ]),
+    # Row focus (Prompt::onFocus): reported with the row's id and index on moves, first-letter
+    # navigation and a container becoming current. Rows inserted or removed around the cursor
+    # leave it on its row; removing the focused row shows the one the cursor lands on.
+    'focus': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('display', 'Second action'), ('event', 'focused 0 2 1'),
+        ('press', 'next'), ('event', 'focused 0 10 2'),
+        ('press', 'prev'), ('event', 'focused 0 2 1'),
+        ('type', 'f'), ('display', 'First action'), ('event', 'focused 0 1 0'),   # first letter
+        ('cmd', 'container 5 0 Settings'), ('cmd', 'use 5'), ('cmd', 'rows 51=Alpha;52=Beta'),
+        ('cmd', 'show 5'), ('display', 'Alpha'), ('event', 'focused 5 51 0'),
+        ('press', 'exit'), ('display', 'First action'), ('event', 'focused 0 1 0'),
+        ('cmd', 'use 0'), ('cmd', 'insert 1 3 Inserted'), ('stable', 'First action'),
+        ('press', 'next'), ('display', 'Inserted'), ('event', 'focused 0 3 1'),
+        ('press', 'next'), ('display', 'Second action'), ('event', 'focused 0 2 2'),
+        ('cmd', 'remove 1'), ('stable', 'Second action'), ('noreport', 0),   # above: stays put
+        ('press', 'next'), ('display', 'Test toggle: Off'), ('event', 'focused 0 10 2'),
+        ('press', 'prev'), ('display', 'Second action'),
+        ('cmd', 'remove 1'), ('display', 'First action'), ('event', 'focused 0 1 0'),  # the focused row
+        ('press', 'next'), ('display', 'Test toggle: Off'),
+        ('cmd', 'insert 0 4 Top'), ('stable', 'Test toggle: Off'),     # above the cursor: stays put
+        ('press', 'prev'), ('display', 'First action'), ('event', 'focused 0 1 1'),
+        ('reject', 'label 2 x'),                                       # the toggle: not an action row
+        ('cmd', 'label 0 Top row'), ('press', 'prev'), ('display', 'Top row'),
+        ('press', 'enter'), ('event', 'activated 0 4'),
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -718,8 +744,10 @@ SCENARIOS = {
     'sdk': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('press', 'next'), ('display', 'Second action'), ('press', 'enter'), ('event', 'activated 0 2'),
-        ('cmd', 'push 5 0'), ('cmd', 'rows 5 51=Alpha;52=Beta'), ('cmd', 'text 5 60 0 Name|Bob'),
-        ('display', 'Alpha'), ('top', 5),
+        ('cmd', 'push 5 0'), ('cmd', 'rows 5 51=Alpha;52=Beta'), ('event', 'focused 5 51 0'),
+        ('cmd', 'text 5 60 0 Name|Bob'), ('display', 'Alpha'), ('top', 5),
+        ('cmd', 'insert 5 1 55 Inserted'), ('press', 'next'), ('display', 'Inserted'),
+        ('event', 'focused 5 55 1'), ('cmd', 'remove 5 1'), ('display', 'Alpha'),
         ('press', 'next'), ('press', 'enter'), ('event', 'activated 5 52'),
         ('cmd', 'askchoice 9 1 1=Name;2=Date'), ('display', 'Date'), ('top', 9),
         ('press', 'enter'), ('event', 'answered 9 2 1'), ('top', 5), ('display', ['Alpha', 'Beta']),

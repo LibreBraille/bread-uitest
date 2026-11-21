@@ -6,6 +6,8 @@
  *                           (default /tmp/bread-harness.cmd):
  *     rows SCREEN ID=TEXT;ID=TEXT...            bread_app_rows
  *     text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
+ *     insert SCREEN INDEX ID TEXT                bread_app_insert_row
+ *     remove SCREEN INDEX                        bread_app_remove_row
  *     push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
  *     message SCREEN TIMEOUT_MS FEEDBACK TEXT    bread_app_message
  *     ask SCREEN FEEDBACK QUESTION|CONFIRM|CANCEL  bread_app_ask
@@ -15,7 +17,7 @@
  * Starts with rows 1 "First action" and 2 "Second action" on the root (screen 0).
  * Output lines the UI tests parse:
  *     [harness] @T *** brt_poll: activated row R on container S ***
- *     [harness] @T *** event KIND container S row R value V ***   (back, closed, answered)
+ *     [harness] @T *** event KIND container S row R value V ***   (back, closed, answered, focused)
  *     [harness] @T *** top S ***                                   (the stack's top changed)
  *     [harness] cmd <line> rc=N [ERR=...]
  */
@@ -53,6 +55,8 @@ static int command(BreadApp *app, char *line, int *quit) {
         return bread_app_add_text(app, a, b, spec, bar ? bar + 1 : "", c);
     }
     if (!strcmp(op, "push") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_push(app, a, b);
+    if (!strcmp(op, "insert") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_insert_row(app, a, b, c, rest(line, 4));
+    if (!strcmp(op, "remove") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_remove_row(app, a, b);
     if (!strcmp(op, "message") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3)
         return bread_app_message(app, a, rest(line, 4), b, (int)c);
     if (!strcmp(op, "ask") && sscanf(line, "%*s %u %u", &a, &b) == 2) {
@@ -96,7 +100,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u on container %u ***\n", now_s(), e.row, e.screen);
             else
                 fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n", now_s(),
-                        e.kind == BREAD_EVENT_BACK ? "back" : e.kind == BREAD_EVENT_CLOSED ? "closed" : "answered",
+                        e.kind == BREAD_EVENT_BACK ? "back" : e.kind == BREAD_EVENT_CLOSED ? "closed"
+                        : e.kind == BREAD_EVENT_FOCUSED ? "focused" : "answered",
                         e.screen, e.row, e.value);
         }
         if (got < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());

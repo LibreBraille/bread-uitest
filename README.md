@@ -63,6 +63,7 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
 | `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, refused while editing, numbers-only rejection |
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
+| `focus` | row focus events (moves, first-letter navigation, a container becoming current) and rows inserted or removed around the cursor, which stays on its row |
 | `containers` | containers as the firmware has them: one with a parent closed to it by the firmware on Exit (after Exit cancels an edit) and shown again, an askChoice dialog over it, destroy rules, `EXIT` from containers without a parent (the root too) |
 | `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
@@ -108,6 +109,8 @@ requires. Widget commands act on the container chosen with `use` (the root, 0, b
 
 ```
 use ID                          the container later widget commands act on
+insert INDEX ID TEXT            brt_insert_row
+remove INDEX                    brt_remove_row
 label ROW TEXT                  brt_set_label
 rows ID=TEXT;ID=TEXT...         brt_set_rows
 toggle ID INITIAL LABEL|ON|OFF  brt_add_toggle
@@ -140,6 +143,8 @@ screens:
 
 ```
 rows SCREEN ID=TEXT;...                    bread_app_rows
+insert SCREEN INDEX ID TEXT                bread_app_insert_row
+remove SCREEN INDEX                        bread_app_remove_row
 text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
 push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
 message SCREEN TIMEOUT FEEDBACK TEXT       bread_app_message

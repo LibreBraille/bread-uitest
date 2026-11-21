@@ -17,6 +17,8 @@
  *     settext ID VALUE           brt_set_text
  *     choice ID INITIAL LABEL|OPT|OPT...   brt_add_choice
  *     setchoice ID INDEX         brt_set_choice
+ *     insert INDEX ID TEXT       brt_insert_row
+ *     remove INDEX               brt_remove_row
  *     use ID                     the container the widget commands above act on (default 0)
  *     container ID PARENT TITLE  brt_create_container (PARENT: an id, or - for none)
  *     message ID PARENT TIMEOUT_MS FEEDBACK TEXT        brt_create_message
@@ -31,7 +33,7 @@
  *                                toggle, a text field and a choice; show messages and questions
  * Output lines the UI tests parse:
  *     [harness] @T *** brt_poll: activated row N on container C ***
- *     [harness] @T *** event KIND container C row R value V ***   (closed, exit, answered)
+ *     [harness] @T *** event KIND container C row R value V ***   (closed, exit, answered, focused)
  * Dialogs with ids of 100 and above (the stress dialogs) are destroyed once they close.
  *     [harness] @T *** toggle ID state A -> B ***
  *     [harness] @T *** text ID = [VALUE] ***      (after a text field's activation)
@@ -120,6 +122,12 @@ struct Harness {
         } else if (op == "setchoice") {
             uint32_t id; size_t index; in >> id >> index;
             rc = brt_set_choice(rt, target, id, index);
+        } else if (op == "insert") {
+            size_t index; uint32_t id; in >> index >> id; std::string text; std::getline(in >> std::ws, text);
+            rc = brt_insert_row(rt, target, index, id, text.c_str());
+        } else if (op == "remove") {
+            size_t index; in >> index;
+            rc = brt_remove_row(rt, target, index);
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {
@@ -264,10 +272,11 @@ int main(int argc, char **argv) {
             if (index >= 0) std::fprintf(stderr, "[harness] @%.3f *** choice %u = %d ***\n", now_s(), row, index);
         } else if (r == 1) {
             const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
-                             : ev.kind == BRT_EVENT_ANSWERED ? "answered" : "unknown";
+                             : ev.kind == BRT_EVENT_ANSWERED ? "answered" : ev.kind == BRT_EVENT_FOCUSED ? "focused"
+                             : "unknown";
             std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
                          now_s(), kind, ev.container, ev.row, ev.value);
-            if (ev.container >= 100 && ev.kind != BRT_EVENT_EXIT && brt_destroy_container(h.rt, ev.container) < 0)
+            if (ev.container >= 100 && (ev.kind == BRT_EVENT_CLOSED || ev.kind == BRT_EVENT_ANSWERED) && brt_destroy_container(h.rt, ev.container) < 0)
                 std::fprintf(stderr, "[harness] destroy %u failed: %s\n", ev.container, brt_error());
         }
         else if (r < 0) std::fprintf(stderr, "[harness] poll err: %s\n", brt_error());
