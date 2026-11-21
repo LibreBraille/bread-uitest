@@ -23,6 +23,7 @@
  *     menu ID INITIAL TITLE|ID=LABEL;ID=LABEL...   brt_push_menu
  *     pop ID                     brt_pop_screen
  *     select ID                  brt_select_screen
+ *     speak TEXT                 brt_speak (with the current generation as the lease)
  *     home                       brt_home
  *     quit                       leave the poll loop: brt_close, then exit
  *     stress SECONDS             relabel row 0 every poll; every 10th, rebuild the rows with a
@@ -151,6 +152,11 @@ struct Harness {
             uint32_t id; in >> id;
             rc = brt_select_screen(rt, id);
             if (rc >= 0) { target = id; toggles.clear(); }
+        } else if (op == "speak") {
+            std::string text; std::getline(in >> std::ws, text);
+            BrtState state{};
+            rc = brt_state(rt, &state);
+            if (rc >= 0) rc = brt_speak(rt, state.generation, text.c_str());
         } else if (op == "home") {
             rc = brt_home(rt);
         } else if (op == "quit") {

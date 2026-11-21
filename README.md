@@ -64,6 +64,8 @@ Output is one PASS/FAIL line per step; the exit status is non-zero on any failur
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
 | `screens` | screen stack: a pushed list with rows and a text field, events carrying the screen, Exit cancelling an edit before closing, a menu over the list, the target screen closing, manual back, the root working afterwards |
 | `dialogs` | messages (dismissed by a key, timed out, with an error beep), menus (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row) |
+| `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
+| `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
 | `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
 
@@ -88,6 +90,9 @@ Scenarios are lists of steps in `uitest.py`:
 | `('display_late', (text, seconds))` | `display` with a longer timeout |
 | `('event', 'KIND S ...')` | a runtime event: `activated S ROW`, `back S`, `closed S REASON`, `answered S ROW VALUE` |
 | `('exited', None)` | the test app closed the runtime and exited without a fault |
+| `('said', text)` / `('said', [texts])` | spoken since the last action: a phrase containing `text` (a list: one per item, in order) |
+| `('said_exactly', [texts])` | exactly these phrases, and nothing more |
+| `('silent', seconds)` | nothing spoken for that long |
 | `('stress', seconds)` | continuous updates under key injection; the app must survive |
 
 The test app (`src/harness.cpp`) starts with rows 1 "First action" and 2 "Second
@@ -110,6 +115,7 @@ question ID FEEDBACK QUESTION|YES|NO    brt_push_question
 menu ID INITIAL TITLE|ID=LABEL;...      brt_push_menu
 pop ID                          brt_pop_screen
 select ID                       brt_select_screen
+speak TEXT                      brt_speak
 home                            brt_home
 quit                            brt_close and exit
 stress SECONDS                  relabel every poll, rebuild rows (and widgets) every 10th,
@@ -130,8 +136,8 @@ replaces it.
 - **Services** (`chroot/services.sh`): the system D-Bus, `baker` (app registration and
   focus), `BrailleTranslator` and `PowerManagerService`. Also `audiostub`, a stand-in for
   `com.humanware.service.audioserver`: the UI's refresh path asks it `hasActiveOutput`
-  and `isStreaming` and gives up drawing if nobody answers. It logs `playTTS` text to
-  `/tmp/audiostub.log`, a simple record of speech.
+  and `isStreaming` and gives up drawing if nobody answers. It is also the speech log
+  (below).
 - **Braille output**: the firmware writes raw cells (one byte per cell, bit n = dot n+1)
   to `/dev/brailledisplay`. A regular file is bound there, and `braille_decode.py` turns
   cells back into text using the firmware's own liblouis computer-braille table. Writes
@@ -161,6 +167,30 @@ the code.
 
 `space+dotsNNN` builds any other Space chord.
 
+### Speech
+
+`audiostub` reports an active audio output and empty playback queues, and logs every
+phrase the UI sends it to `/tmp/audiostub.log` as `[TTS] member: "text"`:
+
+- 2.6.0 speaks with `playTTS`, `playBatchTTS` and `playBatchTTSWithMixedSpelling`.
+- 3.1.0 speaks with `playMixed`. Its byte array is a series of records (text, audio file
+  with fallback text, stream), and the stand-in logs the text of each.
+- `playFile` sounds are logged with their fallback text.
+- Engine tags such as `\pau=300\` are removed.
+
+**The device model decides whether stock firmware speaks.** On both firmwares
+`Capabilities::hasTTSAvailable()` is "model is not 5". The NLS eReader (model 5) is the one
+model the firmware treats as having no text-to-speech. On a stock eReader, `Displayer`
+never enables speech and the UI stays silent; that is what the `silence` scenario checks.
+Cellshock's `nls-speech` package adds speech to the eReader: `bread-app-run` preloads its
+adapter into Bread apps. That adapter is not part of this simulator yet.
+
+Scenarios marked `speaks=True` run as an APH Chameleon 20 (model 1, also 20 cells), a
+model with stock speech. They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
+with only byte 7 changed, kept under the ignored `work/` like the original. The services
+restart whenever the model changes. Speech scenarios need a configured EEPROM; without
+one they are skipped.
+
 ### Isolation
 
 Every program in a chroot runs through `bread-ns.sh`, in private mount and network
@@ -177,8 +207,10 @@ host.
 The power service and the device-model lookup read the EEPROM
 (`/sys/bus/nvmem/devices/0-00500/nvmem`; 128 bytes, magic `0xBEADCAFE`).
 `scripts/dump-eeprom.sh` copies one from a device into `work/eeprom.bin`. It contains the
-device's serial number: keep it out of git (it is under `work/`). An APH Chameleon 20
-image works on both 3.1.0 and 2.6.0.
+device's serial number: keep it out of git (it is under `work/`). The model is byte 7: an
+NLS eReader's image (model 5, "NLS eReader Humanware") works on both 3.1.0 and 2.6.0.
+
+The model also decides whether the UI speaks (see Speech below).
 
 - **Real image**: everything works and the power service stays up (on 3.1.0).
 - **None**: still works; the firmware falls back to its default model, and the power
@@ -206,8 +238,6 @@ first frame is the handler itself, so catch the signal in gdb instead.
   client-cleanup handler (`onNameOwnerChanged`) dereferences an optional member (`+0x164`)
   without the null check every other use of it has. That's a firmware bug, and it doesn't
   matter here.
-- Speech never reaches `audiostub` in the emulator (its log stays empty, even for the
-  plain root list), so announcements can't be checked here yet.
 - The firmware logger and the test app share stderr and can interleave mid-line, so
   `uitest.py` tracks log positions by character offset.
 - `build.sh` stages binaries by copy-then-rename: overwriting a running binary in place

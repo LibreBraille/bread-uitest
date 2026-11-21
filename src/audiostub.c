@@ -1,44 +1,123 @@
-/* Minimal functional stub for com.humanware.service.audioserver.
- * Answers the bool queries the UI refresh path needs (hasActiveOutput,
- * isStreaming => false) so braille rendering proceeds, and logs playTTS text
- * to stderr => a capturable TTS/speech monitor. All other methods: empty reply. */
+/* Stand-in for com.humanware.service.audioserver, and the speech log for the UI tests.
+ *
+ * It reports an active audio output (a device with its speaker on) and empty playback queues,
+ * answers the other state queries with false so braille rendering proceeds, and logs every
+ * phrase the UI asks it to speak to stderr as
+ *     [TTS] member: "text"
+ * Firmware 2.6 speaks with playTTS (isbiis: text is the first string) and playBatchTTS /
+ * playBatchTTSWithMixedSpelling (an array of strings). 3.1 speaks with playMixed (iayb): the
+ * byte array is a sequence of records, each a type byte then fields, where a string is a
+ * little-endian u32 length and that many UTF-8 bytes:
+ *     0 TTS     string text, u32 voice, i32 flags
+ *     1 audio   string file, string fallback text, u32 flags
+ *     2 stream  string url, string alternative text, u32 voice
+ * Text can carry engine tags such as \pau=300\, which are removed. playFile (issbi) logs its
+ * fallback text. Set AUDIOSTUB_TRACE to also log every call. All other methods: empty reply. */
 #include <dbus/dbus.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-static const char* BOOLFALSE[]={"hasActiveOutput","isStreaming","isRecording",
-  "isHeadsetUsed","isUsingBluetoothAudio",0};
-static int boolfalse(const char*m){for(int i=0;BOOLFALSE[i];i++)if(!strcmp(m,BOOLFALSE[i]))return 1;return 0;}
-static DBusHandlerResult handler(DBusConnection*c,DBusMessage*m,void*u){
-  if(dbus_message_get_type(m)!=DBUS_MESSAGE_TYPE_METHOD_CALL)
-    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
-  const char*member=dbus_message_get_member(m);
-  DBusMessage*reply=dbus_message_new_method_return(m);
-  if(member&&boolfalse(member)){
-    dbus_bool_t v=FALSE;
-    dbus_message_append_args(reply,DBUS_TYPE_BOOLEAN,&v,DBUS_TYPE_INVALID);
-  } else if(member&&(!strcmp(member,"playTTS")||!strcmp(member,"playBatchTTS")
-                     ||!strcmp(member,"streamFile")||!strcmp(member,"playFile"))){
-    DBusMessageIter it;
-    if(dbus_message_iter_init(m,&it)){
-      do{ int t=dbus_message_iter_get_arg_type(&it);
-          if(t==DBUS_TYPE_STRING){const char*s;dbus_message_iter_get_basic(&it,&s);
-            fprintf(stderr,"[TTS] %s: \"%s\"\n",member,s);fflush(stderr);break;}
-      }while(dbus_message_iter_next(&it));
-    }
-  }
-  dbus_connection_send(c,reply,0); dbus_message_unref(reply);
-  return DBUS_HANDLER_RESULT_HANDLED;
+static const char *TRUE_ANSWERS[] = {"hasActiveOutput", "queueIsEmpty", 0};
+static const char *FALSE_ANSWERS[] = {"isStreaming", "isRecording", "isHeadsetUsed", "isUsingBluetoothAudio", 0};
+static int listed(const char **list, const char *m) {
+    for (int i = 0; list[i]; i++) if (!strcmp(m, list[i])) return 1;
+    return 0;
 }
-int main(void){
-  DBusError e;dbus_error_init(&e);
-  DBusConnection*c=dbus_bus_get(DBUS_BUS_SYSTEM,&e);
-  if(!c){fprintf(stderr,"connect fail: %s\n",e.message);return 1;}
-  dbus_bus_request_name(c,"com.humanware.service.audioserver",
-    DBUS_NAME_FLAG_REPLACE_EXISTING|DBUS_NAME_FLAG_DO_NOT_QUEUE,&e);
-  DBusObjectPathVTable vt; memset(&vt,0,sizeof vt); vt.message_function=handler;
-  dbus_connection_register_object_path(c,"/audio_server",&vt,0);
-  dbus_connection_register_fallback(c,"/",&vt,0);
-  fprintf(stderr,"[audiostub] ready\n");fflush(stderr);
-  while(dbus_connection_read_write_dispatch(c,-1)){}
-  return 0;
+/* One line per phrase: tags dropped, line breaks folded into spaces. */
+static void say(const char *member, const char *text, size_t length) {
+    char out[2048]; size_t n = 0; int tag = 0;
+    for (size_t i = 0; i < length && n + 1 < sizeof out; i++) {
+        char c = text[i];
+        if (c == '\\') { tag = !tag; continue; }
+        if (tag) continue;
+        out[n++] = (c == '\n' || c == '\r') ? ' ' : c;
+    }
+    out[n] = 0;
+    if (n) { fprintf(stderr, "[TTS] %s: \"%s\"\n", member, out); fflush(stderr); }
+}
+static int take_u32(const unsigned char *p, size_t size, size_t *at, uint32_t *v) {
+    if (*at + 4 > size) return 0;
+    *v = p[*at] | p[*at + 1] << 8 | p[*at + 2] << 16 | (uint32_t)p[*at + 3] << 24;
+    *at += 4; return 1;
+}
+static int take_str(const unsigned char *p, size_t size, size_t *at, const char **s, uint32_t *len) {
+    if (!take_u32(p, size, at, len) || *at + *len > size) return 0;
+    *s = (const char *)p + *at; *at += *len; return 1;
+}
+static void mixed(const unsigned char *p, size_t size) {
+    size_t at = 0;
+    while (at < size) {
+        unsigned type = p[at++]; const char *a, *b; uint32_t la, lb, x;
+        if (type == 0) {
+            if (!take_str(p, size, &at, &a, &la) || !take_u32(p, size, &at, &x) || !take_u32(p, size, &at, &x)) break;
+            say("playMixed", a, la);
+        } else if (type == 1 || type == 2) {
+            if (!take_str(p, size, &at, &a, &la) || !take_str(p, size, &at, &b, &lb) || !take_u32(p, size, &at, &x)) break;
+            say("playMixed", b, lb);
+        } else {
+            fprintf(stderr, "[audiostub] playMixed: unknown record type %u\n", type); break;
+        }
+    }
+}
+static void speech(DBusMessage *m, const char *member) {
+    DBusMessageIter it;
+    if (!dbus_message_iter_init(m, &it)) return;
+    int strings = 0;
+    do {
+        int t = dbus_message_iter_get_arg_type(&it);
+        if (t == DBUS_TYPE_STRING) {
+            const char *s; dbus_message_iter_get_basic(&it, &s);
+            /* playFile: the first string is the file, the second its fallback text. */
+            if (++strings == (strcmp(member, "playFile") ? 1 : 2)) { say(member, s, strlen(s)); return; }
+        } else if (t == DBUS_TYPE_ARRAY) {
+            DBusMessageIter items; dbus_message_iter_recurse(&it, &items);
+            int inner = dbus_message_iter_get_arg_type(&items);
+            if (inner == DBUS_TYPE_BYTE && !strcmp(member, "playMixed")) {
+                const unsigned char *bytes; int n;
+                dbus_message_iter_get_fixed_array(&items, &bytes, &n);
+                mixed(bytes, (size_t)n); return;
+            }
+            if (inner == DBUS_TYPE_STRING) {
+                do { const char *s; dbus_message_iter_get_basic(&items, &s); say(member, s, strlen(s)); }
+                while (dbus_message_iter_next(&items));
+                return;
+            }
+        }
+    } while (dbus_message_iter_next(&it));
+}
+static DBusHandlerResult handler(DBusConnection *c, DBusMessage *m, void *u) {
+    (void)u;
+    if (dbus_message_get_type(m) != DBUS_MESSAGE_TYPE_METHOD_CALL) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    const char *member = dbus_message_get_member(m);
+    if (getenv("AUDIOSTUB_TRACE")) {
+        fprintf(stderr, "[call] %s.%s(%s) from %s\n", dbus_message_get_interface(m) ? dbus_message_get_interface(m) : "",
+                member ? member : "", dbus_message_get_signature(m), dbus_message_get_sender(m));
+        fflush(stderr);
+    }
+    DBusMessage *reply = dbus_message_new_method_return(m);
+    if (member && (listed(TRUE_ANSWERS, member) || listed(FALSE_ANSWERS, member))) {
+        dbus_bool_t v = listed(TRUE_ANSWERS, member);
+        dbus_message_append_args(reply, DBUS_TYPE_BOOLEAN, &v, DBUS_TYPE_INVALID);
+    } else if (member && (!strcmp(member, "playTTS") || !strcmp(member, "playBatchTTS") ||
+                          !strcmp(member, "playBatchTTSWithMixedSpelling") || !strcmp(member, "playMixed") ||
+                          !strcmp(member, "playFile") || !strcmp(member, "streamFile"))) {
+        speech(m, member);
+    }
+    if (!dbus_message_get_no_reply(m)) dbus_connection_send(c, reply, 0);
+    dbus_message_unref(reply);
+    return DBUS_HANDLER_RESULT_HANDLED;
+}
+int main(void) {
+    DBusError e; dbus_error_init(&e);
+    DBusConnection *c = dbus_bus_get(DBUS_BUS_SYSTEM, &e);
+    if (!c) { fprintf(stderr, "connect fail: %s\n", e.message); return 1; }
+    dbus_bus_request_name(c, "com.humanware.service.audioserver",
+                          DBUS_NAME_FLAG_REPLACE_EXISTING | DBUS_NAME_FLAG_DO_NOT_QUEUE, &e);
+    DBusObjectPathVTable vt; memset(&vt, 0, sizeof vt); vt.message_function = handler;
+    dbus_connection_register_object_path(c, "/audio_server", &vt, 0);
+    dbus_connection_register_fallback(c, "/", &vt, 0);
+    fprintf(stderr, "[audiostub] ready\n"); fflush(stderr);
+    while (dbus_connection_read_write_dispatch(c, -1)) {}
+    return 0;
 }

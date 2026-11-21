@@ -42,7 +42,8 @@ EEPROM = CONF.get('EEPROM', '')                     # optional; see README
 APP = 'com.humanware.app.terminal'
 CMD_FILE = '/tmp/bread-harness.cmd'                 # inside the chroot
 CELLS = 20
-HARNESS_LOG = '/tmp/uitest-harness.log'             # inside the chroot
+HARNESS_LOG = '/tmp/uitest-harness.log'
+SPEECH_LOG = '/tmp/audiostub.log'                    # inside the chroot: audiostub's [TTS] lines             # inside the chroot
 
 # ---- key encoding (captured from a real 3.1.0 device with dbus-monitor) -----
 # onKeyEvent(y type, y state, y modifier, u code, y keyboardSource); braille
@@ -89,10 +90,30 @@ def key_seq(name):
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
-def ns_argv(fw, capture=None, mode=None):
+# The device model is EEPROM byte 7. The firmware treats every braille model but the NLS eReader
+# (5) as having text-to-speech: Capabilities::hasTTSAvailable() is "model != 5", and without it
+# the UI never speaks. Speech scenarios therefore run as an APH Chameleon 20 (1), another 20-cell
+# braille model, using a copy of the configured EEPROM with only that byte changed.
+SPEAKING_MODEL = 1
+
+def eeprom_for(model):
+    """The configured EEPROM, or a copy of it with the model byte changed (under work/)."""
+    if not EEPROM or model is None:
+        return EEPROM
+    data = bytearray(Path(EEPROM).read_bytes())
+    if data[7] == model:
+        return EEPROM
+    data[7] = model
+    out = HERE / 'work' / f'eeprom-model{model}.bin'
+    if not out.exists() or out.read_bytes() != data:
+        out.write_bytes(bytes(data))
+    return str(out)
+
+def ns_argv(fw, capture=None, mode=None, eeprom=None):
     argv = [str(HERE / 'bread-ns.sh')]
-    if EEPROM and capture is not None:              # services and apps read the EEPROM
-        argv += ['--eeprom', EEPROM]
+    eeprom = EEPROM if eeprom is None else eeprom
+    if eeprom and capture is not None:              # services and apps read the EEPROM
+        argv += ['--eeprom', eeprom]
     if capture is not None:
         argv += ['--capture', str(capture)]
     return argv + [str(FW[fw])] + ([mode] if mode else [])
@@ -139,20 +160,28 @@ class Sim:
         self.bd = decoder(fw)
         self.log = self.root / HARNESS_LOG.lstrip('/')
         self.mark = 0
+        self.eeprom = EEPROM
 
     # -- environment --
     def ns(self, command):
         """Start a shell command in the chroot, detached (services, the harness)."""
         if not self.cap.exists():
             self.cap.write_bytes(b''); self.cap.chmod(0o666)
-        return subprocess.Popen(ns_argv(self.fw, self.cap, '--shell') + [command],
+        return subprocess.Popen(ns_argv(self.fw, self.cap, '--shell', self.eeprom) + [command],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
+
+    def use_model(self, model):
+        """Run the services and the test app as device MODEL (None: the configured EEPROM)."""
+        self.eeprom = eeprom_for(model)
+        self.ensure_services()
 
     def ensure_services(self, timeout=240):
         need = {'com.humanware.service.baker', 'com.humanware.service.brailletranslator',
                 'com.humanware.service.audioserver'}
-        if need <= bus_names(self.fw):
+        marker = self.root / 'tmp/uitest-eeprom'      # which image the running services read
+        started = run(['sudo', 'cat', str(marker)]).stdout.strip()
+        if need <= bus_names(self.fw) and started == (self.eeprom or '-'):
             return
         for pid in sudo_pids(self.fw):              # services.sh replaces a stale bus socket
             run(['sudo', 'kill', '-9', str(pid)])
@@ -160,6 +189,7 @@ class Sim:
         end = time.time() + timeout
         while time.time() < end:
             if need <= bus_names(self.fw):
+                run(['sudo', 'sh', '-c', f'echo "$1" > "$2"', '-', self.eeprom or '-', str(marker)])
                 return
             time.sleep(3)
         raise RuntimeError(f'{self.fw}: services did not come up')
@@ -212,6 +242,46 @@ class Sim:
         # A character offset, not a line count: the firmware logs to the same stderr and can
         # leave a partial line that the harness's next report is appended to.
         self.mark = len(self.log_text())
+        self.speech_mark = len(self.speech_text())
+
+    def speech_text(self):
+        return run(['sudo', 'cat', f'{self.root}{SPEECH_LOG}']).stdout
+
+    def spoken(self):
+        """Phrases the UI sent to the audio server since the last mark, in order."""
+        text = self.speech_text()[getattr(self, 'speech_mark', 0):]
+        # Runs of spaces vary between firmwares ("Test toggle:  Off" on 3.1).
+        return [' '.join(p.split()) for p in re.findall(r'^\[TTS\] \w+: "(.*)"$', text, re.M)]
+
+    def said_exactly(self, want, settle=2.5, timeout=8):
+        """Exactly these phrases were spoken since the last mark (and nothing more for SETTLE s)."""
+        end = time.time() + timeout
+        while time.time() < end and self.spoken() != want:
+            time.sleep(0.4)
+        time.sleep(settle)
+        said = self.spoken()
+        return said == want, said
+
+    def silent(self, seconds):
+        time.sleep(seconds)
+        said = self.spoken()
+        return not said, said
+
+    def wait_said(self, want, timeout=8):
+        """Some phrase spoken since the last mark contains WANT (or every item of a list, in order)."""
+        wants = want if isinstance(want, list) else [want]
+        end = time.time() + timeout
+        said = []
+        while time.time() < end:
+            said = self.spoken()
+            i = 0
+            for phrase in said:
+                if i < len(wants) and wants[i] in phrase:
+                    i += 1
+            if i == len(wants):
+                return True, said
+            time.sleep(0.4)
+        return False, said
 
     # -- action --
     def press(self, name):
@@ -362,6 +432,12 @@ class Sim:
 #        ('event', 'KIND S ...')      runtime event since the last action: 'activated S ROW',
 #                                     'back S', 'closed S REASON', 'answered S ROW VALUE'
 #        ('exited', None)             the test app closed the runtime and exited without a fault
+#        ('said', text | [texts])     spoken since the last action: a phrase containing text (a list:
+#                                     phrases containing each, in that order)
+#        ('said_exactly', [texts])    exactly these phrases were spoken since the last action
+#        ('silent', seconds)          nothing spoken since the last action, for this long
+# Scenarios with speaks=True run as a device model with text-to-speech (see SPEAKING_MODEL);
+# the others run as the configured EEPROM's model.
 #        ('display_late', (text, s))  like display, with a longer timeout
 #
 # Edit fields show as "Label ⣏value ⣹": dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the firmware's field
@@ -499,10 +575,49 @@ SCENARIOS = {
         ('cmd', 'home'), ('sleep', 2),
         ('cmd', 'quit'), ('exited', None),
     ]),
+    # What the widgets say, as a braille model with text-to-speech (APH Chameleon 20).
+    'speech': dict(toggle_only=False, speaks=True, steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('said', 'Second action'),
+        ('press', 'next'), ('said', 'Test toggle: Off'),
+        ('press', 'enter'), ('said', 'Test toggle: On'),
+        ('cmd', 'text 20 0 Name|Bob'),
+        ('press', 'next'), ('said', ['Name', 'Bob']),
+        ('press', 'enter'), ('type', 'al'), ('said', 'Bob'),      # typing over the selection says it
+        ('press', 'enter'), ('event', 'activated 0 20'), ('said', 'First action'),   # commit moves on
+        ('cmd', 'choice 30 1 Speed|Slow|Medium|Fast'),
+        ('press', 'prev'), ('said', 'Speed: Medium'),
+        ('press', 'enter'), ('said', 'Medium'),                    # the firmware's list
+        ('press', 'next'), ('said', 'Fast'),
+        ('press', 'enter'), ('event', 'activated 0 30'), ('said', 'Speed: Fast'),
+        ('cmd', 'label 0 Renamed'), ('silent', 2),                 # an unfocused row: nothing
+        ('cmd', 'message 7 0 0 Saved settings'), ('said', 'Saved settings'),
+        ('press', 'enter'), ('said', 'Speed: Fast'),
+        ('cmd', 'question 21 0 Delete this book?|Delete|Keep'), ('said', 'Delete this book?'),
+        ('press', 'next'), ('said', 'Delete'),
+        ('press', 'exit'), ('said', 'Speed: Fast'),
+        ('cmd', 'menu 9 1 Sort by|1=Name;2=Date'), ('said', 'Date'),
+        ('press', 'enter'), ('event', 'answered 9 2 1'), ('said', 'Speed: Fast'),
+        ('cmd', 'push 5 0 Settings'), ('cmd', 'rows 51=Alpha;52=Beta'),
+        ('said_exactly', ['Alpha']),                               # once, not twice
+        ('press', 'exit'), ('said', 'Speed: Fast'),
+        ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
+    ]),
+    # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
+    # so does brt_speak. (Cellshock's nls-speech package adds speech; not simulated here yet.)
+    'silence': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('press', 'next'), ('display', 'Second action'), ('silent', 2),
+        ('cmd', 'message 7 0 0 Saved settings'), ('display', 'Saved settings'), ('silent', 2),
+        ('press', 'enter'), ('cmd', 'question 21 0 Delete?|Delete|Keep'), ('display', 'Delete?'),
+        ('silent', 2), ('press', 'exit'),
+        ('cmd', 'speak Hello from the app'), ('silent', 2),
+    ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('stress', 30),
         ('cmd', 'rows 1=After;2=Stress'), ('display', ['After', 'Stress']),  # still responsive
+        ('cmd', 'cursor 1'), ('display', 'Stress'),     # stress leaves the cursor anywhere
         ('press', 'prev'), ('display', 'After'),
         ('press', 'enter'), ('activated', 1),
     ]),
@@ -510,6 +625,9 @@ SCENARIOS = {
 
 def run_scenario(sim, name):
     sc = SCENARIOS[name]
+    if sc.get('speaks') and not EEPROM:
+        return [('needs EEPROM (speech needs a device model with TTS)', True, 'SKIPPED')]
+    sim.use_model(SPEAKING_MODEL if sc.get('speaks') else None)
     sim.start_harness(sc['toggle_only'])
     results = []
     for kind, arg in sc['steps']:
@@ -535,6 +653,12 @@ def run_scenario(sim, name):
             ok, ev = sim.wait_events(state=arg); detail = f'toggles {ev[0]}'
         elif kind == 'activated':
             ok, ev = sim.wait_events(row=arg); detail = f'rows {ev[1]}'
+        elif kind == 'said_exactly':
+            ok, said = sim.said_exactly(arg); detail = f'spoken {said}'
+        elif kind == 'silent':
+            ok, said = sim.silent(arg); detail = f'spoken {said}'
+        elif kind == 'said':
+            ok, said = sim.wait_said(arg); detail = f'spoken {said[-6:]}'
         elif kind == 'event':
             ok, seen = sim.wait_event(arg); detail = f'events {seen}'
         elif kind == 'exited':
