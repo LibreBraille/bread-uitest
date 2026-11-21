@@ -175,6 +175,23 @@ struct Harness {
             char text[256];
             rc = brt_translate(rt, id.c_str(), speech, text, sizeof text);
             if (rc >= 0) fprintf(stderr, "[harness] translated %s: '%s'\n", id.c_str(), text);
+        } else if (op == "value") {   // value ID PARENT FLAGS LABEL|INITIAL|CONFIRM|CANCEL
+            uint32_t id; std::string parent; unsigned flags = 0; in >> id >> parent >> flags;
+            std::string spec; std::getline(in >> std::ws, spec);
+            std::vector<std::string> f; std::istringstream is(spec); std::string x;
+            while (std::getline(is, x, '|')) f.push_back(x);
+            while (f.size() < 4) f.emplace_back();
+            rc = brt_create_value(rt, id, parent_of(parent), f[0].c_str(), f[1].c_str(), f[2].c_str(), f[3].c_str(), flags);
+        } else if (op == "form") {    // form ID PARENT TITLE|CONFIRM|CANCEL
+            uint32_t id; std::string parent; in >> id >> parent; std::string spec; std::getline(in >> std::ws, spec);
+            std::vector<std::string> f; std::istringstream is(spec); std::string x;
+            while (std::getline(is, x, '|')) f.push_back(x);
+            while (f.size() < 3) f.emplace_back();
+            rc = brt_create_form(rt, id, parent_of(parent), f[0].c_str(), f[1].c_str(), f[2].c_str());
+        } else if (op == "valuetext") {
+            uint32_t id; in >> id; char text[256];
+            rc = brt_value_text(rt, id, text, sizeof text);
+            if (rc >= 0) fprintf(stderr, "[harness] value %u: '%s'\n", id, text);
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {

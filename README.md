@@ -74,6 +74,9 @@ restarts the services. The whole suite takes about 6 minutes.
 | `status-diff` | 3.1.0 only: `DiffPrompt` status rows speak and show only the words from the first change |
 | `document` | the firmware's document reader over the whole text: paragraph moves (also the thumb keys), top and bottom of file and cursor top and bottom, Exit to the parent, text set only while hidden |
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
+| `value` | the firmware's value dialog: opens editing (typing replaces the value), Enter or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back, numbers only |
+| `form` | the firmware's form: the app's widgets then its confirm and cancel rows, opening on its first field, commits moving on, answers (once), widgets only |
+| `text-arrows` | a device without a braille keyboard (keyboard type 3): text fields are the firmware's arrow-key input, so braille typing leaves them unchanged |
 | `wait` | the firmware's wait screen: its message with the waiting animation, spoken when shown, on Enter and when replaced; closed by the app (nothing reported) or by Exit; the percentage and current-step flags; a toast reaching the notification centre |
 | `translate` | firmware message ids looked up for braille and for speech (`br_tts`'s spoken wording), other text and unknown ids unchanged |
 | `sdk-text` | every `BREAD_TEXT_*` id in the Bread SDK translates (one command for all of them) |
@@ -110,6 +113,7 @@ Scenarios are lists of steps in `uitest.py`:
 | `('exited', None)` | the test app closed the runtime and exited without a fault |
 | `('top', screen)` | the SDK test app's screen stack has this screen on top |
 | `('notified', text)` | the notification centre showed a notification with this text (a toast) |
+| `('logged', text)` | the test app logged a line containing TEXT since the last action |
 | `('noevent', seconds)` | no runtime event for this long |
 | `('translated', (speech, id, text))` | `translate SPEECH ID` gives TEXT |
 | `('translates', id)` | `translate 0 ID` gives a translation (not the id itself) |
@@ -152,6 +156,9 @@ setwait ID TEXT                 brt_set_wait
 progress ID DONE TOTAL          brt_set_progress
 step ID TEXT                    brt_set_step
 close ID                        brt_close_container
+value ID PARENT FLAGS LABEL|INITIAL|CONFIRM|CANCEL   brt_create_value
+valuetext ID                    brt_value_text (logs "value ID: 'TEXT'")
+form ID PARENT TITLE|CONFIRM|CANCEL                 brt_create_form (then use ID to add widgets)
 toast FEEDBACK FLAGS TEXT       brt_toast
 translate SPEECH ID             brt_translate (logs "translated ID: 'TEXT'")
 show ID                         brt_show_container
@@ -188,6 +195,8 @@ wait SCREEN FLAGS TEXT                     bread_app_wait
 setwait / step SCREEN TEXT                 bread_app_set_wait / bread_app_step
 progress SCREEN DONE TOTAL                 bread_app_progress
 toast FEEDBACK FLAGS TEXT                  bread_app_toast
+value SCREEN FLAGS LABEL|INITIAL|CONFIRM|CANCEL  bread_app_value (an answer logs its text)
+form SCREEN TITLE|CONFIRM|CANCEL           bread_app_form
 translate SPEECH ID                        bread_app_translate
 quit                                       close and exit
 ```
@@ -291,7 +300,9 @@ model with stock speech. On 2.6.0 every scenario does: Braille Reader 2.6 never 
 NLS eReader, so only 3.1.0 runs the others as the configured EEPROM's model. They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
 with only byte 7 changed, kept under the ignored `work/` like the original. The services
 restart whenever the model, or the `audiostub` build, changes. Speech scenarios need a configured EEPROM; without
-one they are skipped.
+one they are skipped. A scenario can also set `keyboard=N`, the EEPROM's keyboard type (byte 6:
+1 braille, 3 arrow keys, 4 multitap), to run as a device without a braille keyboard; its copy is
+`work/eeprom-modelM-keyboardN.bin`.
 
 ### Isolation
 

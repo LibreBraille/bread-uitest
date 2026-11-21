@@ -104,6 +104,22 @@ static int command(BreadApp *app, char *line, int *quit) {
         if (rc >= 0) fprintf(stderr, "[harness] translated %s: '%s'\n", id, text);
         return rc;
     }
+    if (!strcmp(op, "value") && sscanf(line, "%*s %u %u", &a, &b) == 2) {   /* value SCREEN FLAGS LABEL|INITIAL|CONFIRM|CANCEL */
+        char *f[4] = {rest(line, 3)}; for (int i = 1; i < 4; i++) { f[i] = f[i - 1] ? strchr(f[i - 1], '|') : NULL; if (f[i]) *f[i]++ = 0; }
+        if (!f[3]) return -1;
+        return bread_app_value(app, a, f[0], f[1], f[2], f[3], b);
+    }
+    if (!strcmp(op, "valuetext") && sscanf(line, "%*s %u", &a) == 1) {
+        char text[256]; int rc = bread_app_value_text(app, a, text, sizeof text);
+        if (rc >= 0) fprintf(stderr, "[harness] value %u: '%s'\n", a, text);
+        return rc;
+    }
+    if (!strcmp(op, "form") && sscanf(line, "%*s %u", &a) == 1) {             /* form SCREEN TITLE|CONFIRM|CANCEL */
+        char *t = rest(line, 2), *y = strchr(t, '|'), *n = y ? strchr(y + 1, '|') : NULL;
+        if (!y || !n) return -1;
+        *y++ = 0; *n++ = 0;
+        return bread_app_form(app, a, t, y, n);
+    }
     if (!strcmp(op, "quit")) { *quit = 1; return 0; }
     return -2;
 }
@@ -137,6 +153,11 @@ int main(int argc, char **argv) {
                         e.kind == BREAD_EVENT_BACK ? "back" : e.kind == BREAD_EVENT_CLOSED ? "closed"
                         : e.kind == BREAD_EVENT_FOCUSED ? "focused" : e.kind == BREAD_EVENT_MENU ? "menu" : "answered",
                         e.screen, e.row, e.value);
+            if (e.kind == BREAD_EVENT_ANSWERED && e.value == 1) {   /* a value dialog's text: until the next poll */
+                char text[256];
+                if (bread_app_value_text(app, e.screen, text, sizeof text) >= 0)
+                    fprintf(stderr, "[harness] value %u: '%s'\n", e.screen, text);
+            }
         }
         if (got < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());
         if (cmds) {

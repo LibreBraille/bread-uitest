@@ -128,15 +128,19 @@ def nls_speech_adapter():
     found = sorted((HERE / 'work' / 'nls-speech').glob('adapter-*.so'))
     return found[-1] if found else None
 
-def eeprom_for(model):
-    """The configured EEPROM, or a copy of it with the model byte changed (under work/)."""
-    if not EEPROM or model is None:
+def eeprom_for(model, keyboard=None):
+    """The configured EEPROM, or a copy of it with the model byte (7) or the keyboard type byte
+    (6: 1 braille, 3 arrow keys, 4 multitap) changed (under work/)."""
+    if not EEPROM or (model is None and keyboard is None):
         return EEPROM
     data = bytearray(Path(EEPROM).read_bytes())
-    if data[7] == model:
+    want = bytearray(data)
+    if model is not None: want[7] = model
+    if keyboard is not None: want[6] = keyboard
+    if want == data:
         return EEPROM
-    data[7] = model
-    out = HERE / 'work' / f'eeprom-model{model}.bin'
+    data = want
+    out = HERE / 'work' / (f'eeprom-model{data[7]}.bin' if keyboard is None else f'eeprom-model{data[7]}-keyboard{keyboard}.bin')
     if not out.exists() or out.read_bytes() != data:
         tmp = out.with_suffix(f'.{os.getpid()}')   # the firmwares' runs may write it at once
         tmp.write_bytes(bytes(data)); os.replace(tmp, out)
@@ -210,9 +214,10 @@ class Sim:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
 
-    def use_model(self, model):
-        """Run the services and the test app as device MODEL (None: the configured EEPROM)."""
-        self.eeprom = eeprom_for(model)
+    def use_model(self, model, keyboard=None):
+        """Run the services and the test app as device MODEL (None: the configured EEPROM's) with
+        KEYBOARD (None: its own)."""
+        self.eeprom = eeprom_for(model, keyboard)
         self.ensure_services()
 
     def ensure_services(self, timeout=240):
@@ -571,6 +576,7 @@ class Sim:
 #        ('exited', None)             the test app closed the runtime and exited without a fault
 #        ('top', screen)              the SDK test app's screen stack has this screen on top
 #        ('notified', text)           the notification centre showed TEXT (a toast)
+#        ('logged', text)             the test app logged a line containing TEXT since the last action
 #        ('translated', (speech, id, text))  brt_translate / bread_app_translate gives TEXT
 #        ('translates', [id, ...])    each translates (not to itself); one command (SDK app)
 #        ('noevent', seconds)         no runtime event for this long
@@ -832,6 +838,59 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'Name ⣏Bob ⣹'),
         ('press', 'enter'), ('press', 'menu-key'), ('noevent', 1.5),      # editing the field
     ]),
+    # The firmware's value dialog: it opens editing its field (typing replaces the value); Enter
+    # or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back;
+    # numbers-only refuses letters.
+    'value': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'value 9 0 0 Name|Bob|OK|Cancel'), ('cmd', 'show 9'), ('display', 'Name ⣏⣃⢕⢃ ⣹'),
+        ('type', 'al'), ('display', 'Name ⣏al⢀⣹'), ('press', 'enter'),
+        ('event', 'answered 9 0 1'), ('display', 'First action'),
+        ('cmd', 'valuetext 9'), ('logged', "value 9: 'al'"),
+        ('cmd', 'show 9'), ('display', 'Name ⣏al⢀⣹'), ('type', 'x'), ('press', 'exit'),
+        ('event', 'answered 9 0 0'), ('display', 'First action'),
+        ('cmd', 'valuetext 9'), ('logged', "value 9: 'al'"),
+        ('cmd', 'show 9'), ('display', 'Name ⣏⢁l ⣹'),                  # put back
+        ('press', 'next'), ('display', 'OK'), ('press', 'next'), ('display', 'Cancel'),
+        ('press', 'enter'), ('event', 'answered 9 0 0'), ('display', 'First action'),
+        ('cmd', 'show 9'), ('press', 'next'), ('display', 'OK'), ('press', 'enter'), ('event', 'answered 9 0 1'),
+        ('cmd', 'destroy 9'),
+        ('cmd', 'value 10 0 2 PIN||OK|Cancel'), ('cmd', 'show 10'),
+        ('type', 'ab'), ('press', 'enter'), ('display', 'digits only'),      # numbers only
+        ('press', 'exit'), ('press', 'exit'), ('event', 'answered 10 0 0'), ('cmd', 'destroy 10'),
+        ('reject', 'value 11 - 0 X|y|OK|Cancel'), ('reject', 'value 11 0 12 X|y|OK|Cancel'),
+        ('reject', 'value 11 0 0 X|y|OK|'), ('reject', 'valuetext 0'),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # The firmware's form: the app's widgets, then its confirm and cancel rows; it opens editing
+    # its first field, commits move on; confirm answers 1, cancel or Exit 0 (without undoing what
+    # was committed); widgets only.
+    'form': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
+        ('cmd', 'text 60 0 Name|Bob'), ('cmd', 'toggle 61 0 Wifi|On|Off'), ('cmd', 'show 8'),
+        ('display', 'Name ⣏⣃⢕⢃ ⣹'), ('type', 'al'), ('press', 'enter'),
+        ('text', (60, 'al')), ('display', 'Wifi: Off'),
+        ('press', 'enter'), ('state', (61, 1)), ('display', 'Wifi: On'),
+        ('press', 'next'), ('display', 'Save'), ('press', 'next'), ('display', 'Cancel'),
+        ('press', 'enter'), ('event', 'answered 8 0 0'), ('display', 'First action'),
+        ('cmd', 'show 8'), ('press', 'next'), ('display', 'Wifi: On'),     # kept
+        ('press', 'next'), ('display', 'Save'), ('press', 'enter'),
+        ('event', 'answered 8 0 1'), ('cmd', 'use 8'), ('noevent', 1.5),  # once
+        ('cmd', 'show 8'), ('press', 'exit'), ('event', 'answered 8 0 0'),
+        ('reject', 'rows 1=Row'), ('reject', 'insert 0 5 Row'), ('reject', 'remove 0'),
+        ('cmd', 'use 0'), ('cmd', 'destroy 8'),
+        ('reject', 'form 9 - Orphan|Save|Cancel'),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # A device without a braille keyboard (EEPROM keyboard type 3, arrow keys): text fields are the
+    # firmware's ArrowInputEditPrompt, so braille typing does not change them.
+    'text-arrows': dict(toggle_only=False, speaks=True, keyboard=3, steps=[
+        ('display', 'First action'),
+        ('cmd', 'text 60 0 URL|abc'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('display', 'URL ⣏abc ⣹'), ('press', 'enter'), ('type', 'x'), ('stable', 'URL ⣏⢁⢃⢉ ⣹'),
+        ('press', 'enter'), ('text', (60, 'abc')),
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -1020,6 +1079,12 @@ SCENARIOS = {
     # centre does not start up as the NLS eReader (a model it does not support).
     'sdk-wait': dict(toggle_only=False, app='sdk', speaks=True, steps=[
         ('display', 'First action'),
+        ('cmd', 'value 20 0 Name|Bob|OK|Cancel'), ('display', 'Name ⣏⣃⢕⢃ ⣹'), ('top', 20),
+        ('type', 'al'), ('press', 'enter'), ('event', 'answered 20 0 1'), ('logged', "value 20: 'al'"),
+        ('top', 0),                                                      # read before the next poll
+        ('cmd', 'form 21 Settings|Save|Cancel'), ('cmd', 'text 21 60 0 Name|Bob'), ('top', 21),
+        ('display', 'Name ⣏Bob ⣹'),                    # shown before its field was added: not editing
+        ('press', 'exit'), ('event', 'answered 21 0 0'), ('top', 0),
         ('cmd', 'wait 80 1 Copying'), ('display', animated('1% Copying')), ('top', 80),
         ('cmd', 'progress 80 1 2'), ('display', animated('50% Copying')), ('said', '50% Copying'),
         ('cmd', 'step 80 Disc 2'), ('cmd', 'setwait 80 Saving'), ('display', animated('50% Saving')),
@@ -1055,7 +1120,7 @@ def run_scenario(sim, name):
         target = f'/opt/lib/nls-speech/{adapter.name}'
         run(['sudo', 'install', '-D', '-m', '755', str(adapter), f'{sim.root}{target}'])
         sim.preload = target
-    sim.use_model(scenario_model(sim.fw, sc))
+    sim.use_model(scenario_model(sim.fw, sc), sc.get('keyboard'))
     sim.start_harness(sc['toggle_only'])
     results = []
     for kind, arg in sc['steps']:
@@ -1084,6 +1149,12 @@ def run_scenario(sim, name):
             missing = re.findall(r'untranslated:(.*)$', sim.log_text()[sim.mark:], re.M)
             ok = ok and missing == ['']
             detail = f'{len(arg)} ids, untranslated: {missing[-1].split() if missing else "?"}'
+        elif kind == 'logged':          # the test app logged a line containing this since the step before
+            end = time.time() + 8; ok = False
+            while time.time() < end and not ok:
+                ok = arg in sim.log_text()[sim.mark:]
+                if not ok: time.sleep(0.1)
+            detail = 'logged' if ok else 'not logged'
         elif kind == 'notified':
             ok, seen = sim.notified(arg); detail = f'notifications {seen}'
         elif kind == 'noevent':
@@ -1157,7 +1228,7 @@ def main():
         sim = Sim(fw); sim.ensure_services()
         # Scenarios that run as the same device model together: a model change restarts the
         # services (and, on 2.6, its notification centre's 30 s start-up).
-        for name in sorted(names, key=lambda n: scenario_model(fw, SCENARIOS[n]) or 0):
+        for name in sorted(names, key=lambda n: (scenario_model(fw, SCENARIOS[n]) or 0, SCENARIOS[n].get('keyboard') or 0)):
             for desc, ok, detail in run_scenario(sim, name):
                 print(f'{"PASS" if ok else "FAIL"}  [{fw}] {name:7s} {desc[:40]:40s} {detail}', flush=True)
                 failed += not ok
