@@ -44,6 +44,9 @@ APP = 'com.humanware.app.terminal'
 CMD_FILE = '/tmp/bread-harness.cmd'                 # inside the chroot
 CELLS = 20
 HARNESS_LOG = '/tmp/uitest-harness.log'
+# Where a scenario's own app binary (program=...) is staged in the chroot, and the runtime it links.
+PROGRAM = '/usr/bin/bread-app-program'
+RUNTIME_LIBRARY = '/opt/lib/bread-app-runtime/libbread-app.so'
 INJECT_FIFO = '/tmp/inject.fifo'                    # inside the chroot: injectseq --serve
 INJECT_ACK = '/tmp/inject.ack'
 NOTIFICATION_LOG = '/tmp/notificationCenter.log'      # inside the chroot (services.sh)
@@ -167,7 +170,8 @@ def bus_names(fw):
 
 def harness_pids(fw):
     """The test app's processes: bread-harness (runtime) or bread-sdk-harness (Bread SDK)."""
-    return sorted(set(sudo_pids(fw, '/usr/bin/bread-harness')) | set(sudo_pids(fw, '/usr/bin/bread-sdk-harness')))
+    return sorted(set(sudo_pids(fw, '/usr/bin/bread-harness')) | set(sudo_pids(fw, '/usr/bin/bread-sdk-harness'))
+                  | set(sudo_pids(fw, PROGRAM)))
 
 def sudo_pids(fw, match=None):
     # /proc/PID/root of root-owned processes needs privileges; ask via sudo.
@@ -205,6 +209,7 @@ class Sim:
         self.preload = ''          # LD_PRELOAD for the test app (e.g. nls-speech's adapter)
         self.app = 'runtime'       # which test app: 'runtime' (bread-harness) or 'sdk'
         self.surface_root = False  # sdk: the root is a surface (BREAD_SURFACE_ROOT), not a widget list
+        self.ready = 'polling for' # the test app's log line once it is in its loop
 
     # -- environment --
     def ns(self, command):
@@ -295,13 +300,13 @@ class Sim:
         env += f'BREAD_POLL_SECONDS={seconds}'
         if self.preload:            # as bread-app-run starts Bread apps
             env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1'
-        program = (f'/usr/bin/bread-sdk-harness {APP} 1 {APP}' if self.app == 'sdk'
-                   else f'/usr/bin/bread-harness /usr/lib {APP} 1')
+        program = {'sdk': f'/usr/bin/bread-sdk-harness {APP} 1 {APP}',
+                   'program': f'{PROGRAM} {APP} 1 {APP}'}.get(self.app, f'/usr/bin/bread-harness /usr/lib {APP} 1')
         self.ns(f'{env} exec {program} > {HARNESS_LOG} 2>&1')
         end = time.time() + timeout
         while time.time() < end:
             text = self.log_text()
-            if 'polling for' in text:
+            if self.ready in text:
                 break
             if 'FAILED' in text or 'ERR=' in text:
                 raise RuntimeError(f'{self.fw}: harness failed:\n{text}')
@@ -531,7 +536,8 @@ class Sim:
             bad = [w for w in ('Segmentation', 'Aborted', 'terminate called', 'signal 11') if w in log]
             if bad:
                 return False, f'faults {bad}'
-            if '[harness] DONE' in log and not harness_pids(self.fw):
+            # The C harnesses log DONE; a scenario's own program has simply exited.
+            if ('[harness] DONE' in log or self.app == 'program') and not harness_pids(self.fw):
                 return True, 'closed cleanly'
             time.sleep(0.1)
         return False, 'still running'
@@ -1182,6 +1188,21 @@ SCENARIOS = {
         ('cmd', 'frame root again'), ('display', 'root again'),
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
     ]),
+    # bread-app's demo (Rust, github.com/LibreBraille/bread-app, examples/demo.rs): set BREAD_APP_DEMO
+    # in local.conf to its build for the reader. A counter row relabelled by a timer, a question
+    # (Exit answers no), a surface with a marker drawn by the dot overlay and moved by Next, Exit as
+    # the app's Back, speech from a widget screen, and close (the firmware's text, then Home).
+    'rust-demo': dict(toggle_only=False, program=('BREAD_APP_DEMO', 'demo: ready'), steps=[
+        ('display', ['count: 2', 'count: 3', 'count: 4']),
+        ('press', 'next'), ('display', 'ask'), ('press', 'enter'), ('display', 'keep counting?'),
+        ('press', 'exit'), ('logged', 'demo: counting false'), ('display', 'ask'),
+        ('press', 'next'), ('display', 'draw'), ('press', 'enter'), ('display', '⣿'),
+        ('press', 'next'), ('display', ' ⣿'),
+        ('press', 'exit'), ('logged', 'demo: left the canvas'), ('display', 'draw'),
+        ('press', 'next'), ('display', 'speak'), ('press', 'enter'), ('logged', 'demo: spoke true'),
+        ('press', 'next'), ('display', 'close'), ('press', 'enter'), ('logged', 'demo: activated 5'),
+        ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
         ('display', 'First action'),
@@ -1261,6 +1282,19 @@ def run_scenario(sim, name):
         return [(f"firmware {', '.join(sorted(sc['firmwares']))} only", True, 'SKIPPED')]
     sim.preload = ''
     sim.app = sc.get('app', 'runtime')
+    sim.ready = 'polling for'
+    if sc.get('program'):
+        # An app built elsewhere (e.g. a Rust example): staged with this cellshock's runtime library.
+        variable, sim.ready = sc['program']
+        binary = Path(CONF.get(variable, ''))
+        library = Path(CONF.get('CELLSHOCK', '')) / 'dist/payload/libbread-app.so'
+        if not CONF.get(variable) or not binary.is_file():
+            return [(f'set {variable} in local.conf to the built ARM binary', True, 'SKIPPED')]
+        if not library.is_file():
+            return [('needs the runtime built in CELLSHOCK (make apps)', True, 'SKIPPED')]
+        run(['sudo', 'install', '-m', '755', str(binary), f'{sim.root}{PROGRAM}'])
+        run(['sudo', 'install', '-D', '-m', '755', str(library), f'{sim.root}{RUNTIME_LIBRARY}'])
+        sim.app = 'program'
     sim.surface_root = sc.get('surface_root', False)
     if sc.get('nls_speech'):
         adapter = nls_speech_adapter()

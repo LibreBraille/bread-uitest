@@ -15,3 +15,8 @@ FIRMWARES=3.1.0 2.6.0
 
 # Arm GCC location (default work/toolchain/<build for this host>).
 #TOOLCHAIN=/path/to/gcc-arm-10.3-2021.07-HOST-arm-none-linux-gnueabihf
+
+# Apps built outside this repo, for the scenarios that run them (each skips when unset):
+# bread-app's demo (github.com/LibreBraille/bread-app), built for the reader:
+#   cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.26 --example demo
+#BREAD_APP_DEMO=/path/to/bread-app/target/armv7-unknown-linux-gnueabihf/release/examples/demo
