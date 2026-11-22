@@ -1114,6 +1114,39 @@ SCENARIOS = {
         ('cmd', 'canback 0 0'),                                          # root leaves the app again
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
     ]),
+    # A list far past the runtime's old 512-row limit (the package manager's "other packages" lists
+    # every Entware package): it is accepted, an insert into it works, and first-letter navigation
+    # reaches rows deep in it. A runaway list past the safety ceiling (16384) is still refused.
+    'sdk-longlist': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'),
+        ('cmd', 'manyrows 0 3000 Zebra'), ('display', 'Apple'),
+        ('cmd', 'insert 0 1500 4000 Mango'),
+        ('type', 'm'), ('display', 'Mango'), ('event', 'focused 0 4000 1500'),
+        ('type', 'z'), ('display', 'Zebra'), ('event', 'focused 0 3000 3000'),   # the last row
+        ('reject', 'manyrows 0 16385 Over'), ('stable', 'Zebra'),               # refused, list kept
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
+    # Inline text fields mixed with an action row, built as the package manager builds a text-field
+    # page: clear the list, then the fields and the action in page order. A field shows its value,
+    # is edited in place (Enter edits; Enter keeps the text and moves to the next row), Exit while
+# editing drops the edit, and the app
+    # reads the committed value when the action is activated (fields edits are not reported).
+    'sdk-fields': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'),
+        ('cmd', 'canback 0 1'),                                          # a sub-page, as the PM sets it
+        ('cmd', 'rows 0'), ('cmd', 'text 0 4097 0 name|feed'), ('cmd', 'text 0 4098 0 address|'),
+        ('cmd', 'insert 0 2 3 Save'),
+        ('display', 'name ⣏feed ⣹'),
+        ('press', 'next'), ('display', 'address ⣏ ⣹'),
+        ('press', 'enter'), ('type', 'al'), ('press', 'enter'), ('display', 'Save'),   # kept, moved on
+        ('press', 'prev'), ('display', 'address ⣏al ⣹'),
+        ('press', 'next'), ('press', 'enter'), ('event', 'activated 0 3'),
+        ('cmd', 'textvalue 0 4098'), ('logged', "text 0/4098: 'al'"),
+        ('press', 'prev'), ('press', 'enter'), ('type', 'q'), ('press', 'exit'),   # edit dropped
+        ('display', 'address ⣏al ⣹'),
+        ('cmd', 'textvalue 0 4098'), ('logged', "text 0/4098: 'al'"),
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
     'sdk': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('press', 'menu-key'), ('event', 'menu 0 1 0'),                  # the context-menu key

@@ -5,7 +5,10 @@
  * env BREAD_CMD_FILE=path   commands, one per line, appended while running
  *                           (default /tmp/bread-harness.cmd):
  *     rows SCREEN ID=TEXT;ID=TEXT...            bread_app_rows
+ *     manyrows SCREEN COUNT LAST                 bread_app_rows with COUNT rows: ids 1..COUNT,
+ *                                                all "Apple" but the last, labelled LAST
  *     text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
+ *     textvalue SCREEN ID                        bread_app_text_value, logged as "text S/ID: 'V'"
  *     insert SCREEN INDEX ID TEXT                bread_app_insert_row
  *     remove SCREEN INDEX                        bread_app_remove_row
  *     push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
@@ -53,6 +56,19 @@ static int command(BreadApp *app, char *line, int *quit) {
     BrtRow rows[16];
     if (!strcmp(op, "rows") && sscanf(line, "%*s %u", &a) == 1)
         return bread_app_rows(app, a, rows, parse_rows(rest(line, 2), rows, 16));
+    if (!strcmp(op, "manyrows") && sscanf(line, "%*s %u %u", &a, &b) == 2 && b) {
+        BrtRow *many = calloc(b, sizeof *many);
+        if (!many) return -1;
+        for (unsigned i = 0; i < b; i++) { many[i].id = i + 1; many[i].label = i + 1 < b ? "Apple" : rest(line, 3); }
+        int rc = bread_app_rows(app, a, many, b);
+        free(many);
+        return rc;
+    }
+    if (!strcmp(op, "textvalue") && sscanf(line, "%*s %u %u", &a, &b) == 2) {
+        char text[256]; int rc = bread_app_text_value(app, a, b, text, sizeof text);
+        if (rc >= 0) fprintf(stderr, "[harness] text %u/%u: '%s'\n", a, b, text);
+        return rc;
+    }
     if (!strcmp(op, "text") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) {
         char *spec = rest(line, 4), *bar = strchr(spec, '|');
         if (bar) *bar = 0;
