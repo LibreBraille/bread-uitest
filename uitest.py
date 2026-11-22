@@ -204,6 +204,7 @@ class Sim:
         self.eeprom = EEPROM
         self.preload = ''          # LD_PRELOAD for the test app (e.g. nls-speech's adapter)
         self.app = 'runtime'       # which test app: 'runtime' (bread-harness) or 'sdk'
+        self.surface_root = False  # sdk: the root is a surface (BREAD_SURFACE_ROOT), not a widget list
 
     # -- environment --
     def ns(self, command):
@@ -290,7 +291,8 @@ class Sim:
         self.stop_harness()
         self.cap.write_bytes(b''); self.cap.chmod(0o666)
         run(['sudo', 'rm', '-f', str(self.log)])
-        env = ('BREAD_TOGGLE_ONLY=1 ' if toggle_only else '') + f'BREAD_POLL_SECONDS={seconds}'
+        env = ('BREAD_TOGGLE_ONLY=1 ' if toggle_only else '') + ('BREAD_SURFACE_ROOT=1 ' if self.surface_root else '')
+        env += f'BREAD_POLL_SECONDS={seconds}'
         if self.preload:            # as bread-app-run starts Bread apps
             env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1'
         program = (f'/usr/bin/bread-sdk-harness {APP} 1 {APP}' if self.app == 'sdk'
@@ -1147,6 +1149,48 @@ SCENARIOS = {
         ('cmd', 'textvalue 0 4098'), ('logged', "text 0/4098: 'al'"),
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
     ]),
+    # A surface pushed over a widget root: the app draws it (bread_app_present, here in computer
+    # braille) and gets its keys from bread_app_poll (command 2 is NEXT, text 107 the typed letter
+    # k), and its dot overlay adds dots to cells after the text. Exit closes it to the list (CLOSED);
+    # with BRT_CAN_BACK (1) Exit is the app's BACK input (command 6).
+    'sdk-surface': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'),
+        ('cmd', 'frame hello'), ('stable', 'First action'),             # the root list: not a surface
+        ('cmd', 'surface 5 0'), ('top', 5), ('display', 'hello'),
+        ('press', 'next'), ('logged', 'input command 2'),
+        ('type', 'k'), ('logged', 'input text 107'),
+        ('cmd', 'dots 7 255'), ('display', 'hello  ⣿'),
+        ('cmd', 'dots 0 192'), ('display', '⣓ello  ⣿'),                 # dots 7-8 under the h
+        ('cmd', 'nodots'), ('display', 'hello'),
+        ('press', 'exit'), ('event', 'closed 5 0'), ('top', 0), ('display', 'First action'),
+        ('cmd', 'surface 6 1'), ('top', 6), ('display', 'hello'),
+        ('press', 'exit'), ('logged', 'input command 6'), ('stable', 'hello'), ('top', 6),
+        ('cmd', 'pop 6'), ('top', 0), ('display', 'First action'),
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
+    # A surface root, as Braille Shell's (BRT_CAN_BACK): it draws and takes keys, Exit is the app's,
+    # it is drawn again when a native dialog over it closes, and a surface pushed over it works too.
+    'sdk-surface-root': dict(toggle_only=False, app='sdk', surface_root=True, steps=[
+        ('display', 'root'),
+        ('press', 'next'), ('logged', 'input command 2'),
+        ('type', 'k'), ('logged', 'input text 107'),
+        ('press', 'exit'), ('logged', 'input command 6'), ('stable', 'root'),
+        ('cmd', 'message 7 0 0 Saved'), ('display', 'Saved'), ('press', 'enter'), ('event', 'closed 7 0'),
+        ('display', 'root'),
+        ('cmd', 'frame child'), ('cmd', 'surface 5 0'), ('top', 5), ('display', 'child'),
+        ('press', 'exit'), ('event', 'closed 5 0'), ('top', 0),
+        ('cmd', 'frame root again'), ('display', 'root again'),
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
+    # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
+    'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
+        ('display', 'First action'),
+        ('cmd', 'speak one two three'), ('said', 'one two three'),
+        ('cmd', 'frame hello world'), ('cmd', 'surface 5 0'), ('display', 'hello world'), ('said', 'hello world'),
+        ('cmd', 'speak four five'), ('said', 'four five'),
+        ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'First action'),
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
     'sdk': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('press', 'menu-key'), ('event', 'menu 0 1 0'),                  # the context-menu key
@@ -1217,6 +1261,7 @@ def run_scenario(sim, name):
         return [(f"firmware {', '.join(sorted(sc['firmwares']))} only", True, 'SKIPPED')]
     sim.preload = ''
     sim.app = sc.get('app', 'runtime')
+    sim.surface_root = sc.get('surface_root', False)
     if sc.get('nls_speech'):
         adapter = nls_speech_adapter()
         if sim.fw not in NLS_SPEECH_FIRMWARES:

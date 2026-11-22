@@ -9,6 +9,12 @@
  *                                                all "Apple" but the last, labelled LAST
  *     text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
  *     textvalue SCREEN ID                        bread_app_text_value, logged as "text S/ID: 'V'"
+ *     surface SCREEN FLAGS                       bread_app_push_surface (FLAGS: BrtSurfaceFlags)
+ *     frame TEXT                                 the text drawn (computer braille) on the top
+ *                                                surface, presented again on every poll
+ *     dots CELL MASK / nodots                    set one cell of the frame's dot overlay / clear it
+ *     speak TEXT                                 bread_app_speak
+ *     state                                      bread_app_state, logged as "state focused F root R surface S current C"
  *     insert SCREEN INDEX ID TEXT                bread_app_insert_row
  *     remove SCREEN INDEX                        bread_app_remove_row
  *     push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
@@ -20,12 +26,15 @@
  *     setstatus SCREEN ID ANNOUNCE TEXT          bread_app_set_status
  *     document SCREEN TEXT                       bread_app_document (\n: a line break)
  *     quit                                       leave the poll loop, close, exit
- * Starts with rows 1 "First action" and 2 "Second action" on the root (screen 0).
+ * Starts with rows 1 "First action" and 2 "Second action" on the root (screen 0); with
+ * env BREAD_SURFACE_ROOT=1 the root is a surface instead (BRT_CAN_BACK, as Braille Shell's),
+ * drawing the frame "root" until a frame command changes it.
  * Output lines the UI tests parse:
  *     [harness] @T *** brt_poll: activated row R on container S ***
  *     [harness] @T *** event KIND container S row R value V ***   (back, closed, answered, focused)
  *     [harness] @T *** top S ***                                   (the stack's top changed)
  *     [harness] cmd <line> rc=N [ERR=...]
+ *     [harness] input command N | input text CHAR | input route CELL   (a surface's keys from bread_app_poll)
  */
 #include "app.h"
 #include <stdio.h>
@@ -33,6 +42,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+/* The frame the harness draws on whichever surface is on top (see the frame/dots commands). */
+static char frame_text[256]; static int has_frame; static uint8_t frame_dots[40]; static int has_dots;
 static double now_s(void) { struct timeval t; gettimeofday(&t, NULL); return t.tv_sec + t.tv_usec / 1e6; }
 
 /* "ID=TEXT;ID=TEXT" into ROWS (labels point into SPEC, which is modified). */
@@ -150,6 +161,17 @@ static int command(BreadApp *app, char *line, int *quit) {
         *y++ = 0; *n++ = 0;
         return bread_app_form(app, a, t, y, n);
     }
+    if (!strcmp(op, "surface") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_push_surface(app, a, b);
+    if (!strcmp(op, "frame")) { snprintf(frame_text, sizeof frame_text, "%s", rest(line, 1)); has_frame = 1; return 0; }
+    if (!strcmp(op, "dots") && sscanf(line, "%*s %u %u", &a, &b) == 2 && a < 40) { frame_dots[a] = (uint8_t)b; has_dots = 1; return 0; }
+    if (!strcmp(op, "nodots")) { memset(frame_dots, 0, sizeof frame_dots); has_dots = 0; return 0; }
+    if (!strcmp(op, "speak")) return bread_app_speak(app, rest(line, 1));
+    if (!strcmp(op, "state")) {
+        BrtState s; int rc = bread_app_state(app, &s);
+        if (!rc) fprintf(stderr, "[harness] state focused %d root %d surface %d current %u\n",
+                         s.focused, s.root_current, s.surface_current, s.current);
+        return rc;
+    }
     if (!strcmp(op, "quit")) { *quit = 1; return 0; }
     return -2;
 }
@@ -161,18 +183,33 @@ int main(int argc, char **argv) {
     if (!cmdfile) cmdfile = "/tmp/bread-harness.cmd";
     int seconds = secs ? atoi(secs) : 1;
     if (bread_app_abi_version() != BREAD_APP_ABI_VERSION) { fprintf(stderr, "[harness] ABI mismatch FAILED\n"); return 3; }
-    BreadAppOptions options = {name, service, activity, 20, BREAD_APP_WIDGETS};
+    int surface_root = getenv("BREAD_SURFACE_ROOT") != NULL;
+    BreadAppOptions options = {name, service, activity, 20, surface_root ? 0u : BREAD_APP_WIDGETS};
     BreadApp *app = bread_app_open(&options);
     if (!app) { fprintf(stderr, "[harness] bread_app_open FAILED: %s\n", bread_app_error()); return 3; }
     BrtRow initial[] = {{1, "First action"}, {2, "Second action"}};
-    if (bread_app_rows(app, 0, initial, 2) < 0) { fprintf(stderr, "[harness] rows FAILED: %s\n", bread_app_error()); return 3; }
+    if (surface_root) { snprintf(frame_text, sizeof frame_text, "root"); has_frame = 1; }
+    else if (bread_app_rows(app, 0, initial, 2) < 0) { fprintf(stderr, "[harness] rows FAILED: %s\n", bread_app_error()); return 3; }
     FILE *cmds = fopen(cmdfile, "w");     /* truncate stale commands; the test runner appends */
     if (cmds) { fclose(cmds); chmod(cmdfile, 0666); cmds = fopen(cmdfile, "r"); }
     char partial[4096] = ""; int quit = 0; uint32_t top = 0;
     fprintf(stderr, "[harness] polling for %d s (inject keys now) ...\n", seconds);
     for (int i = 0; i < seconds * 10 && !quit; ++i) {
         BrtInput input;
-        if (bread_app_poll(app, 100, &input) < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());
+        if (surface_root && bread_app_surface(app, 1, BRT_CAN_BACK) < 0)
+            fprintf(stderr, "[harness] surface err: %s\n", bread_app_error());
+        int ready = bread_app_poll(app, 100, &input);
+        if (ready < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());
+        else if (ready && input.kind == BRT_INPUT_COMMAND)
+            fprintf(stderr, "[harness] @%.3f input command %d\n", now_s(), input.command);
+        else if (ready && (input.kind == BRT_INPUT_TEXT || input.kind == BRT_INPUT_ROUTE))
+            fprintf(stderr, "[harness] @%.3f input %s %u\n", now_s(), input.kind == BRT_INPUT_TEXT ? "text" : "route", input.value);
+        if (has_frame) {   /* a surface app draws its top screen again after every poll */
+            BreadAppFrame frame = {.text = frame_text, .computer = 1, .dots = has_dots ? frame_dots : NULL};
+            size_t extent, occupied; static int last_rc = -9;
+            int rc = bread_app_present(app, &frame, &extent, &occupied);
+            if (rc != last_rc) { fprintf(stderr, "[harness] present rc=%d top=%u\n", rc, bread_app_top(app)); last_rc = rc; }
+        }
         BreadEvent e;
         int got;
         while ((got = bread_app_event(app, &e)) == 1) {

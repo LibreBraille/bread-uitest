@@ -87,6 +87,11 @@ restarts the services. The whole suite takes about 6 minutes.
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
 | `sdk-wait` | the SDK's wait screen (progress, step, message, popped by the app, closed by Exit) and a toast that flushes the app's earlier ones, as a model with text-to-speech |
 | `sdk-installlog` | the install/log pattern (a progress row pinned above a live log): a live update — advancing the progress, appending a line, dropping the oldest — never moves the reader's cursor or interrupts, the progress reads on demand, and destroying the screen stops the animation cleanly, as a model with text-to-speech |
+| `sdk-longlist` | a 3000-row list (past the runtime's old 512-row limit): accepted, an insert into it, first-letter navigation deep into it; a list past the 16384-row ceiling refused |
+| `sdk-fields` | inline text fields and an action row built as the package manager builds a text-field page: edited in place (Enter keeps the text and moves on, Exit drops the edit), the committed value read by the app |
+| `sdk-surface` | a surface screen pushed over a widget root: the app draws it, takes its keys (commands, typed text), adds dots with the frame's overlay; Exit closes it, or is the app's with `BRT_CAN_BACK` |
+| `sdk-surface-root` | a surface root as Braille Shell's: drawn, takes keys, keeps Exit, drawn again after a message over it, and a surface pushed over it |
+| `sdk-speak` | `bread_app_speak` from any screen and a surface's frame speech, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 only |
@@ -182,14 +187,16 @@ choice is reported, it also logs the committed value or selected index. It destr
 dialogs numbered 100 and up (the stress dialogs) once they close.
 
 Scenarios marked `app='sdk'` run `bread-sdk-harness` instead (`src/sdk-harness.c`), on the
-Bread SDK (`app.h`) with a widget root and the root rows 1 and 2. Its commands use the SDK's
-screens:
+Bread SDK (`app.h`) with a widget root and the root rows 1 and 2 (with `surface_root=True`, a
+surface root drawing `root` instead). Its commands use the SDK's screens:
 
 ```
 rows SCREEN ID=TEXT;...                    bread_app_rows
 insert SCREEN INDEX ID TEXT                bread_app_insert_row
 remove SCREEN INDEX                        bread_app_remove_row
 text SCREEN ID FLAGS LABEL|INITIAL         bread_app_add_text
+textvalue SCREEN ID                        bread_app_text_value (logged)
+manyrows SCREEN COUNT LAST                 bread_app_rows with COUNT rows, all "Apple" but the last
 push SCREEN FLAGS                          bread_app_push (FLAGS 1: manual back)
 message SCREEN TIMEOUT FEEDBACK TEXT       bread_app_message
 ask SCREEN FEEDBACK QUESTION|YES|NO        bread_app_ask
@@ -208,11 +215,18 @@ editor SCREEN LABEL|INITIAL                bread_app_editor (its text logged whe
 progressrow SCREEN ID FLAGS LABEL          bread_app_add_progress
 updateprogress SCREEN ID DONE TOTAL        bread_app_update_progress
 translate SPEECH ID                        bread_app_translate
+surface SCREEN FLAGS                       bread_app_push_surface (FLAGS: BrtSurfaceFlags)
+frame TEXT                                 the text drawn on the top surface (computer braille),
+                                           presented again after every poll
+dots CELL MASK / nodots                    set a cell of the frame's dot overlay / clear it
+speak TEXT                                 bread_app_speak
+state                                      bread_app_state (logged)
 quit                                       close and exit
 ```
 
-It logs events in the same lines (`back` for the SDK's back event) and `*** top S ***`
-whenever the top of its stack changes.
+It logs events in the same lines (`back` for the SDK's back event), `*** top S ***`
+whenever the top of its stack changes, and a surface's keys as `input command N`,
+`input text CHAR` or `input route CELL`.
 
 Text fields display as `Label ⣏value ⣹`. Dots 1-2-3-4-7-8 and 1-4-5-6-7-8 are the
 firmware's field delimiters. A lone dot 8 (`⢀`) is the editing cursor, and dots 7-8 under
@@ -236,9 +250,11 @@ replaces it.
   the UI's gettext domain `br` is bound (on the device a boot service does this), so the
   toolkit's own messages are translated rather than said as ids such as `Mess_EndOfFile`.
 - **Braille output**: the firmware writes raw cells (one byte per cell, bit n = dot n+1)
-  to `/dev/brailledisplay`. A regular file is bound there, and `braille_decode.py` turns
-  cells back into text using the firmware's own liblouis computer-braille table. Writes
-  accumulate, so the last 20 bytes are the current display.
+  to `/dev/brailledisplay`. There it is a FIFO, which a reader appends to the capture file
+  in the order frames arrive, and `braille_decode.py` turns cells back into text using the
+  firmware's own liblouis computer-braille table; the last 20 bytes are the current display.
+  (A plain file bound there would not do once an SDK surface also draws: each writer opens it
+  without `O_APPEND` and writes at its own offset, so the newest frame need not be last.)
 - **Keys**: under qemu-user, 32-bit ARM programs can't read the host's evdev devices (the
   event struct differs in size), so `baker` never sees a keyboard. Keys are injected
   directly as the D-Bus calls `baker` would make (`src/injectseq.c`). `uitest.py` keeps one

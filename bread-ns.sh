@@ -10,8 +10,8 @@
 #                otherwise be able to change host power and kernel settings
 #   /dev         a private tmpfs with only null, zero, full, random, urandom, tty,
 #                a private devpts and shm. No host input devices.
-#   --capture    a host file bound over /dev/brailledisplay. The firmware opens it
-#                O_WRONLY without O_CREAT and writes braille cells into it.
+#   --capture    a host file that every frame written to /dev/brailledisplay is appended to,
+#                in the order written (the firmware's, and a surface app's own).
 #   --eeprom     the image at /sys/bus/nvmem/devices/0-00500/nvmem (namespace-local)
 #   --host-net   share the host network (needed to reach qemu's gdbstub)
 # The chroot needs no mounts of its own; scripts/setup-chroot.sh creates none.
@@ -46,8 +46,15 @@ mkdir -p "$C/dev/pts" "$C/dev/shm" "$C/dev/input"
 mount -t devpts -o newinstance,ptmxmode=0666 bread-pts "$C/dev/pts"
 ln -s pts/ptmx "$C/dev/ptmx"
 mount -t tmpfs -o nosuid,nodev bread-shm "$C/dev/shm"
+reader=
 if [ -n "$CAPTURE" ]; then
-  : > "$C/dev/brailledisplay"; mount --bind "$CAPTURE" "$C/dev/brailledisplay"
+  # A FIFO that a reader appends to the capture, not the capture file itself: the firmware and a
+  # surface app each open the display O_WRONLY without O_APPEND, so in a plain file each would
+  # write at its own offset and the newest frame would not be the file's last. Writes of up to
+  # PIPE_BUF bytes are atomic, so frames from the two never interleave. Opened read-write, the
+  # reader sees no end of file between writers.
+  mkfifo -m 0666 "$C/dev/brailledisplay"
+  cat 0<>"$C/dev/brailledisplay" >>"$CAPTURE" & reader=$!
 fi
 if [ -n "$EEPROM" ]; then
   [ -d "$C/sys/bus/nvmem/devices" ] ||
@@ -58,7 +65,15 @@ if [ -n "$EEPROM" ]; then
 fi
 
 case "$MODE" in
-  --shell) exec chroot "$C" /usr/bin/qemu-arm-static /bin/bash -lc "$1" ;;
-  --) exec chroot "$C" /usr/bin/qemu-arm-static "$@" ;;
+  --shell) set -- chroot "$C" /usr/bin/qemu-arm-static /bin/bash -lc "$1" ;;
+  --) set -- chroot "$C" /usr/bin/qemu-arm-static "$@" ;;
   *) echo "expected --shell or --" >&2; exit 2 ;;
 esac
+[ -n "$reader" ] || exec "$@"
+# Keep the capture reader only as long as the command (stopped with kill -9 like any process in
+# the chroot), then stop it too.
+"$@" 0<&0 & child=$!
+trap 'kill "$child" 2>/dev/null' INT TERM HUP
+status=0; wait "$child" || status=$?
+kill "$reader" 2>/dev/null || :
+exit "$status"
