@@ -1208,7 +1208,8 @@ SCENARIOS = {
     # a check box flipped; the menu key's actions (the row's, then the screen's); a rename in a value
     # dialog (the old name selected, so typing replaces it) relabelling the row in place; a delete
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
-    # (Exit leaves its field's edit, then the form); a wait screen ended by timers; a document.
+    # (Exit leaves its field's edit, then the form); a wait screen ended by timers; a document; the
+    # file picker saving and opening a file.
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),
         ('press', 'next'), ('display', 'water plants: off'),
@@ -1234,6 +1235,29 @@ SCENARIOS = {
         ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'about'), ('press', 'enter'),
         ('display', '⣞asks is a sample'), ('press', 'exit'), ('display', 'bread: off'),
+        # The file picker (bread-ui's, from lists): export saves in internal memory (bread-ns.sh's
+        # private /mnt/user) under the name row's name, with .txt added.
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'export'),
+        ('press', 'enter'), ('display', 'filename ⣏tasks ⣹'),
+        ('press', 'enter'), ('press', 'enter'),
+        ('logged', 'tasks: exported /mnt/user/userdata/tasks.txt'), ('display', 'bread: off'),
+        # Import opens a .txt: first-letter navigation finds it. Exit goes up to the storages.
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('display', 'import'), ('press', 'enter'), ('display', 'tasks.txt'),
+        ('press', 'exit'), ('display', 'internal memory'), ('press', 'enter'), ('display', 'tasks.txt'),
+        ('press', 'enter'), ('logged', 'tasks: imported 1'), ('display', 'bread: off'),
+        # Export again: a new folder from the picker's menu (its row says folder, by message id,
+        # and is in hand), then the existing file's row takes its name and asks before overwriting.
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'export'),
+        ('press', 'enter'), ('display', 'filename ⣏tasks ⣹'),
+        ('press', 'menu-key'), ('display', 'new folder'), ('press', 'enter'), ('type', 'notes'),
+        ('press', 'enter'), ('display', 'notes, folder'),
+        ('press', 'next'), ('display', 'tasks.txt'), ('press', 'enter'), ('display', 'do you want to'),
+        ('press', 'next'), ('display', 'yes'), ('press', 'enter'),
+        ('logged', 'tasks: exported /mnt/user/userdata/tasks.txt'), ('display', 'bread: off'),
     ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[

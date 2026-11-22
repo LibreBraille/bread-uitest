@@ -10,6 +10,8 @@
 #                otherwise be able to change host power and kernel settings
 #   /dev         a private tmpfs with only null, zero, full, random, urandom, tty,
 #                a private devpts and shm. No host input devices.
+#   /mnt/user    a private tmpfs with userdata/, the internal memory apps' files go in (empty
+#                each run)
 #   --capture    a host file that every frame written to /dev/brailledisplay is appended to,
 #                in the order written (the firmware's, and a surface app's own).
 #   --eeprom     the image at /sys/bus/nvmem/devices/0-00500/nvmem (namespace-local)
@@ -46,6 +48,9 @@ mkdir -p "$C/dev/pts" "$C/dev/shm" "$C/dev/input"
 mount -t devpts -o newinstance,ptmxmode=0666 bread-pts "$C/dev/pts"
 ln -s pts/ptmx "$C/dev/ptmx"
 mount -t tmpfs -o nosuid,nodev bread-shm "$C/dev/shm"
+mkdir -p "$C/mnt/user"
+mount -t tmpfs -o mode=0755,nosuid,nodev bread-user "$C/mnt/user"
+mkdir -m 0777 "$C/mnt/user/userdata"
 reader=
 if [ -n "$CAPTURE" ]; then
   # A FIFO that a reader appends to the capture, not the capture file itself: the firmware and a
