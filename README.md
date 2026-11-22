@@ -86,6 +86,7 @@ restarts the services. The whole suite takes about 6 minutes.
 | `dialogs` | the firmware's dialogs without blocking: messages (dismissed by a key, timed out, shown again, with an error beep), askChoice (answered, cancelled), questions (confirmed, cancelled with Exit and with the cancel row), the firmware's message ids translated in an app's labels |
 | `sdk` | the Bread SDK (`app.h`) with a widget root: its screen stack over firmware containers (pushed lists and dialogs popped when the firmware closes or answers them, manual back, pop), events, a clean close |
 | `sdk-wait` | the SDK's wait screen (progress, step, message, popped by the app, closed by Exit) and a toast that flushes the app's earlier ones, as a model with text-to-speech |
+| `sdk-installlog` | the install/log pattern (a progress row pinned above a live log): a live update — advancing the progress, appending a line, dropping the oldest — never moves the reader's cursor or interrupts, the progress reads on demand, and destroying the screen stops the animation cleanly, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 only |

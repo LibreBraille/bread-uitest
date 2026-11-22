@@ -922,6 +922,34 @@ SCENARIOS = {
         ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'First action'),
         ('press', 'enter'), ('event', 'activated 0 1'),
     ]),
+    # The install/log pattern the package-manager port is built on: a progress row pinned at the top
+    # of a list, with log lines appended below as a long task runs. The user reads the log at their
+    # own pace, so a live update must never move their cursor or interrupt them. Proves that, while
+    # the cursor sits on a middle log line, advancing the progress row, appending a new line, and
+    # dropping the oldest line (to bound the log) each leave the cursor put and stay silent -- and
+    # that the progress is still readable on demand by moving up to it.
+    'sdk-installlog': dict(toggle_only=False, app='sdk', speaks=True, steps=[
+        ('display', 'First action'),
+        ('cmd', 'push 50 0'),                                   # the install screen
+        ('cmd', 'progressrow 50 1 1 installing'),               # progress row on top (id 1, flags 1: percent)
+        ('cmd', 'insert 50 1 10 fetching'),                     # log lines below it
+        ('cmd', 'insert 50 2 11 unpacking'),
+        ('cmd', 'insert 50 3 12 configuring'),
+        ('press', 'next'), ('press', 'next'), ('display', 'unpacking'),     # down to a middle log line
+        # --- live updates while the user sits on 'unpacking' ---
+        ('cmd', 'updateprogress 50 1 30 100'),                  # progress advances (row not focused)
+        ('display', 'unpacking'), ('silent', 0.6),              # cursor held, nothing spoken
+        ('cmd', 'insert 50 4 13 running triggers'),             # a new log line appended below
+        ('display', 'unpacking'), ('silent', 0.6),
+        ('cmd', 'updateprogress 50 1 70 100'), ('cmd', 'insert 50 5 14 updating index'),
+        ('display', 'unpacking'), ('silent', 0.6),
+        ('cmd', 'remove 50 1'),                                 # drop the oldest log line (bounding)
+        ('display', 'unpacking'), ('silent', 0.6),              # focus kept on the same item, silent
+        # --- progress readable on demand: move up to the top row ---
+        ('press', 'prev'), ('display', animated('70% installing')), ('said', '70%'),
+        ('cmd', 'pop 50'), ('display', 'First action'), ('top', 0),         # done: close the install screen
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),   # it went Home first
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
