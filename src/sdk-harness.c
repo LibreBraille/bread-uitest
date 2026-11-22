@@ -48,7 +48,7 @@ static char *rest(char *line, int words) {   /* the text after WORDS space-separ
     return p ? p : line + strlen(line);
 }
 static int command(BreadApp *app, char *line, int *quit) {
-    char op[32] = ""; unsigned a = 0, b = 0, c = 0;
+    char op[32] = ""; unsigned a = 0, b = 0, c = 0, d = 0;
     sscanf(line, "%31s", op);
     BrtRow rows[16];
     if (!strcmp(op, "rows") && sscanf(line, "%*s %u", &a) == 1)
@@ -114,6 +114,8 @@ static int command(BreadApp *app, char *line, int *quit) {
         if (rc >= 0) fprintf(stderr, "[harness] value %u: '%s'\n", a, text);
         return rc;
     }
+    if (!strcmp(op, "progressrow") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_add_progress(app, a, b, rest(line, 4), c);
+    if (!strcmp(op, "updateprogress") && sscanf(line, "%*s %u %u %u %u", &a, &b, &c, &d) == 4) return bread_app_update_progress(app, a, b, c, d, NULL);
     if (!strcmp(op, "editor") && sscanf(line, "%*s %u", &a) == 1) {           /* editor SCREEN LABEL|INITIAL */
         char *lab = rest(line, 2), *init = strchr(lab, '|'); if (init) *init++ = 0; else init = (char*)"";
         for (char *in = init, *out = init; ; in++) { if (in[0]=='\\'&&in[1]=='n'){*out++='\n';in++;} else {*out++=*in; if(!*in)break;} }

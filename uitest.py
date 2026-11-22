@@ -908,6 +908,20 @@ SCENARIOS = {
         ('reject', 'editor 6 - Orphan|x'),
         ('press', 'enter'), ('event', 'activated 0 1'),
     ]),
+    # A progress row (the firmware's LoadingPrompt) in a list: its percentage and step update, it
+    # does not take Enter.
+    'progress': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'progressrow 40 3 Copying'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('display', animated('1% Copying')),
+        ('cmd', 'updateprogress 40 3 10'), ('display', animated('30% Copying')),
+        ('cmd', 'updateprogress 40 1 4 Disc 2'), ('display', animated('Disc 2 25% Copying')),   # step + percentage
+        ('press', 'enter'), ('noreport', 1), ('display', animated('Disc 2 25% Copying')),        # not activated
+        ('reject', 'updateprogress 99 1 2'), ('reject', 'updateprogress 40 5 4'),
+        ('reject', 'progressrow 40 0 Dup'),
+        ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'First action'),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -1087,6 +1101,7 @@ SCENARIOS = {
         ('cmd', 'document 70 One.\\nTwo.'), ('display', '⣕ne.'), ('top', 70),
         ('press', 'next'), ('display', '⣞wo.'),
         ('press', 'exit'), ('event', 'closed 70 0'), ('top', 0),
+        ('cmd', 'progressrow 0 42 1 Copying'), ('cmd', 'updateprogress 0 42 1 2 0'),
         ('cmd', 'status 0 40 0 Ready'), ('cmd', 'setstatus 0 40 0 Done'),
         ('press', 'exit'), ('event', 'back 0'),                          # Exit on the root
         ('reject', 'pop 0'),

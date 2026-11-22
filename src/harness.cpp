@@ -201,6 +201,12 @@ struct Harness {
             rc = brt_editor_text(rt, id, text, sizeof text);
             if (rc >= 0) { std::string e; for (char c : std::string(text)) { if (c=='\n') e += "\\n"; else e += c; }
                 fprintf(stderr, "[harness] editor %u: '%s'\n", id, e.c_str()); }
+        } else if (op == "progressrow") {   // progressrow ID FLAGS LABEL
+            uint32_t id; unsigned flags=0; in >> id >> flags; std::string lab; std::getline(in >> std::ws, lab);
+            rc = brt_add_progress(rt, target, id, lab.c_str(), flags);
+        } else if (op == "updateprogress") {   // updateprogress ID DONE TOTAL [STEP]
+            uint32_t id; unsigned d=0,t=0; in >> id >> d >> t; std::string step; std::getline(in >> std::ws, step);
+            rc = brt_update_progress(rt, target, id, d, t, step.empty()?nullptr:step.c_str());
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {
