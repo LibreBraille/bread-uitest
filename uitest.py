@@ -1203,6 +1203,38 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'close'), ('press', 'enter'), ('logged', 'demo: activated 5'),
         ('sleep', 1), ('pause', None), ('exited', None),
     ]),
+    # bread-ui's tasks example (Rust, github.com/LibreBraille/bread-ui, examples/tasks.rs): set
+    # BREAD_UI_TASKS in local.conf to its build for the reader. Screens in the reader's own widgets:
+    # a check box flipped; the menu key's actions (the row's, then the screen's); a rename in a value
+    # dialog (the old name selected, so typing replaces it) relabelling the row in place; a delete
+    # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
+    # (Exit leaves its field's edit, then the form); a wait screen ended by timers; a document.
+    'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
+        ('display', 'add task'),
+        ('press', 'next'), ('display', 'water plants: off'),
+        ('press', 'enter'), ('display', 'water plants: on'), ('logged', 'tasks: water plants done true'),
+        ('press', 'menu-key'), ('display', 'rename'), ('press', 'enter'), ('display', 'task ⣏⢺⢁⢞⢑⢗⢀⢏⢇⢁⢝⢞⢎ ⣹'),
+        ('type', 'milk'), ('press', 'enter'), ('logged', 'tasks: renamed to milk'), ('display', 'milk: on'),
+        ('press', 'menu-key'), ('press', 'next'), ('display', 'delete'), ('press', 'enter'),
+        ('display', 'delete this task?'), ('press', 'next'), ('display', 'yes'), ('press', 'enter'),
+        ('logged', 'tasks: deleted'), ('display', 'add task'),
+        ('press', 'enter'), ('display', 'task ⣏⢀⣹'), ('type', 'bread'), ('press', 'enter'),
+        ('logged', 'tasks: added bread'), ('display', 'bread: off'),
+        ('press', 'menu-key'), ('display', 'rename'),
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'sort'),
+        ('press', 'enter'), ('display', 'by'), ('press', 'enter'), ('display', 'order added'),
+        ('press', 'next'), ('display', 'name'), ('press', 'enter'), ('logged', 'tasks: sorted by name'),
+        ('display', 'bread: off'),
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('display', 'settings'), ('press', 'enter'), ('display', 'owner ⣏⢀⣹'),
+        ('press', 'exit'), ('display', 'owner ⣏ ⣹'), ('press', 'exit'), ('display', 'bread: off'),
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('press', 'next'), ('display', 'sync'), ('press', 'enter'),
+        ('logged', 'tasks: synced'), ('display', 'bread: off'),
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'about'), ('press', 'enter'),
+        ('display', '⣞asks is a sample'), ('press', 'exit'), ('display', 'bread: off'),
+    ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
         ('display', 'First action'),

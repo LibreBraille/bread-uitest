@@ -20,3 +20,6 @@ FIRMWARES=3.1.0 2.6.0
 # bread-app's demo (github.com/LibreBraille/bread-app), built for the reader:
 #   cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.26 --example demo
 #BREAD_APP_DEMO=/path/to/bread-app/target/armv7-unknown-linux-gnueabihf/release/examples/demo
+# bread-ui's tasks example (github.com/LibreBraille/bread-ui), likewise:
+#   cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.26 --example tasks
+#BREAD_UI_TASKS=/path/to/bread-ui/target/armv7-unknown-linux-gnueabihf/release/examples/tasks
