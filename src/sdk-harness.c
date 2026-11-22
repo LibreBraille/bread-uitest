@@ -59,6 +59,7 @@ static int command(BreadApp *app, char *line, int *quit) {
         return bread_app_add_text(app, a, b, spec, bar ? bar + 1 : "", c);
     }
     if (!strcmp(op, "push") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_push(app, a, b);
+    if (!strcmp(op, "canback") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_can_back(app, a, b);
     if (!strcmp(op, "insert") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_insert_row(app, a, b, c, rest(line, 4));
     if (!strcmp(op, "remove") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_remove_row(app, a, b);
     if (!strcmp(op, "message") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3)

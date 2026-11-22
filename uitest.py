@@ -1104,6 +1104,16 @@ SCENARIOS = {
     ]),
     # The Bread SDK's screen stack (app.h) over a widget root: pushed screens and dialogs are
     # closed by the firmware or answered, and the SDK pops and destroys them; manual back; pop.
+    # bread_app_can_back: a root list that handles Exit itself (reports BACK, stays open) instead of
+    # letting the app close -- so an app that renders its own pages on the root can go up a level.
+    'sdk-canback': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'),
+        ('cmd', 'canback 0 1'),                                          # root now keeps its own Exit
+        ('press', 'exit'), ('event', 'back 0'),                         # Exit still reports back...
+        ('cmd', 'rows 0 1=Stayed'), ('display', 'Stayed'),             # ...but the app stayed open and responsive
+        ('cmd', 'canback 0 0'),                                          # root leaves the app again
+        ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
+    ]),
     'sdk': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('press', 'menu-key'), ('event', 'menu 0 1 0'),                  # the context-menu key
