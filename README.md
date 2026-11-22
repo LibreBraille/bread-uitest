@@ -76,6 +76,7 @@ restarts the services. The whole suite takes about 6 minutes.
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `value` | the firmware's value dialog: opens editing (typing replaces the value), Enter or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back, numbers only |
 | `form` | the firmware's form: the app's widgets then its confirm and cancel rows, opening on its first field, commits moving on, answers (once), widgets only |
+| `editor` | the firmware's full-screen multi-line editor: opens editing, Enter inserts a line break, Exit reads the text and closes to the parent, text survives hide/show |
 | `text-arrows` | a device without a braille keyboard (keyboard type 3): text fields are the firmware's arrow-key input, so braille typing leaves them unchanged |
 | `wait` | the firmware's wait screen: its message with the waiting animation, spoken when shown, on Enter and when replaced; closed by the app (nothing reported) or by Exit; the percentage and current-step flags; a toast reaching the notification centre |
 | `translate` | firmware message ids looked up for braille and for speech (`br_tts`'s spoken wording), other text and unknown ids unchanged |
@@ -159,6 +160,8 @@ close ID                        brt_close_container
 value ID PARENT FLAGS LABEL|INITIAL|CONFIRM|CANCEL   brt_create_value
 valuetext ID                    brt_value_text (logs "value ID: 'TEXT'")
 form ID PARENT TITLE|CONFIRM|CANCEL                 brt_create_form (then use ID to add widgets)
+editor ID PARENT LABEL|INITIAL                      brt_create_editor (\n in INITIAL: a line break)
+editortext ID                                       brt_editor_text (logs "editor ID: 'TEXT'")
 toast FEEDBACK FLAGS TEXT       brt_toast
 translate SPEECH ID             brt_translate (logs "translated ID: 'TEXT'")
 show ID                         brt_show_container
@@ -197,6 +200,7 @@ progress SCREEN DONE TOTAL                 bread_app_progress
 toast FEEDBACK FLAGS TEXT                  bread_app_toast
 value SCREEN FLAGS LABEL|INITIAL|CONFIRM|CANCEL  bread_app_value (an answer logs its text)
 form SCREEN TITLE|CONFIRM|CANCEL           bread_app_form
+editor SCREEN LABEL|INITIAL                bread_app_editor (its text logged when closed)
 translate SPEECH ID                        bread_app_translate
 quit                                       close and exit
 ```

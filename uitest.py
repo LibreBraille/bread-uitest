@@ -891,6 +891,23 @@ SCENARIOS = {
         ('display', 'URL ⣏abc ⣹'), ('press', 'enter'), ('type', 'x'), ('stable', 'URL ⣏⢁⢃⢉ ⣹'),
         ('press', 'enter'), ('text', (60, 'abc')),
     ]),
+    # The firmware's full-screen multi-line editor: it opens editing (typing goes straight in,
+    # Enter inserts a line break); Exit reads the text and closes to the parent (CLOSED). The text
+    # survives hide/show, and editing resumes on return.
+    'editor': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'editor 5 0 Notes|hi'), ('cmd', 'show 5'), ('display', 'Notes ⣏⢓i ⣹'),
+        ('type', 'ab'), ('display', 'Notes ⣏ab⢓i ⣹'),
+        ('press', 'enter'), ('type', 'cd'),                             # a line break, then cd
+        ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'First action'),
+        ('cmd', 'editortext 5'), ('logged', "editor 5: 'ab\\ncdhi'"),
+        ('cmd', 'show 5'), ('display', 'cd⢓i ⣹'),                       # kept, still editing
+        ('type', 'x'), ('display', 'cdx⢓i ⣹'),
+        ('press', 'exit'), ('event', 'closed 5 0'), ('cmd', 'editortext 5'), ('logged', "editor 5: 'ab\\ncdxhi'"),
+        ('cmd', 'destroy 5'), ('reject', 'editortext 5'),
+        ('reject', 'editor 6 - Orphan|x'),
+        ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
     # Containers as the firmware has them: a container with a parent is closed to it by the
     # firmware on Exit (but Exit cancels an edit first) and can be shown again; one without a
     # parent (the root too) leaves Exit to the app; destroy rules; events carry the container.
@@ -1082,6 +1099,9 @@ SCENARIOS = {
         ('cmd', 'value 20 0 Name|Bob|OK|Cancel'), ('display', 'Name ⣏⣃⢕⢃ ⣹'), ('top', 20),
         ('type', 'al'), ('press', 'enter'), ('event', 'answered 20 0 1'), ('logged', "value 20: 'al'"),
         ('top', 0),                                                      # read before the next poll
+        ('cmd', 'editor 22 Notes|hi'), ('display', 'Notes ⣏⢓i ⣹'), ('top', 22),
+        ('type', 'ab'), ('press', 'exit'), ('event', 'closed 22 0'), ('logged', "editor 22: 'ab"),
+        ('top', 0),
         ('cmd', 'form 21 Settings|Save|Cancel'), ('cmd', 'text 21 60 0 Name|Bob'), ('top', 21),
         ('display', 'Name ⣏Bob ⣹'),                    # shown before its field was added: not editing
         ('press', 'exit'), ('event', 'answered 21 0 0'), ('top', 0),

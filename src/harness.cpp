@@ -192,6 +192,15 @@ struct Harness {
             uint32_t id; in >> id; char text[256];
             rc = brt_value_text(rt, id, text, sizeof text);
             if (rc >= 0) fprintf(stderr, "[harness] value %u: '%s'\n", id, text);
+        } else if (op == "editor") {   // editor ID PARENT LABEL|INITIAL  (\n in INITIAL)
+            uint32_t id; std::string parent; in >> id >> parent; std::string spec; std::getline(in >> std::ws, spec);
+            auto bar = spec.find('|'); std::string lab = spec.substr(0,bar), init = bar==std::string::npos?"":unescape(spec.substr(bar+1));
+            rc = brt_create_editor(rt, id, parent_of(parent), lab.c_str(), init.c_str());
+        } else if (op == "editortext") {
+            uint32_t id; in >> id; char text[512];
+            rc = brt_editor_text(rt, id, text, sizeof text);
+            if (rc >= 0) { std::string e; for (char c : std::string(text)) { if (c=='\n') e += "\\n"; else e += c; }
+                fprintf(stderr, "[harness] editor %u: '%s'\n", id, e.c_str()); }
         } else if (op == "use") {
             in >> target; toggles.clear(); rc = 0;
         } else if (op == "container") {

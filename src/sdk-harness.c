@@ -114,6 +114,17 @@ static int command(BreadApp *app, char *line, int *quit) {
         if (rc >= 0) fprintf(stderr, "[harness] value %u: '%s'\n", a, text);
         return rc;
     }
+    if (!strcmp(op, "editor") && sscanf(line, "%*s %u", &a) == 1) {           /* editor SCREEN LABEL|INITIAL */
+        char *lab = rest(line, 2), *init = strchr(lab, '|'); if (init) *init++ = 0; else init = (char*)"";
+        for (char *in = init, *out = init; ; in++) { if (in[0]=='\\'&&in[1]=='n'){*out++='\n';in++;} else {*out++=*in; if(!*in)break;} }
+        return bread_app_editor(app, a, lab, init);
+    }
+    if (!strcmp(op, "editortext") && sscanf(line, "%*s %u", &a) == 1) {
+        char text[512]; int rc = bread_app_editor_text(app, a, text, sizeof text);
+        if (rc >= 0) { char e[1024], *o=e; for (char *c=text; *c; c++){ if(*c=='\n'){*o++='\\';*o++='n';} else *o++=*c; } *o=0;
+            fprintf(stderr, "[harness] editor %u: '%s'\n", a, e); }
+        return rc;
+    }
     if (!strcmp(op, "form") && sscanf(line, "%*s %u", &a) == 1) {             /* form SCREEN TITLE|CONFIRM|CANCEL */
         char *t = rest(line, 2), *y = strchr(t, '|'), *n = y ? strchr(y + 1, '|') : NULL;
         if (!y || !n) return -1;
@@ -157,6 +168,13 @@ int main(int argc, char **argv) {
                 char text[256];
                 if (bread_app_value_text(app, e.screen, text, sizeof text) >= 0)
                     fprintf(stderr, "[harness] value %u: '%s'\n", e.screen, text);
+            }
+            if (e.kind == BREAD_EVENT_CLOSED) {                     /* an editor's text, if this screen is one */
+                char text[512];
+                if (bread_app_editor_text(app, e.screen, text, sizeof text) >= 0) {
+                    char buf[1024], *o = buf; for (char *c = text; *c; c++) { if (*c=='\n'){*o++='\\';*o++='n';} else *o++=*c; } *o=0;
+                    fprintf(stderr, "[harness] editor %u: '%s'\n", e.screen, buf);
+                }
             }
         }
         if (got < 0) fprintf(stderr, "[harness] poll err: %s\n", bread_app_error());
