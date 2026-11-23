@@ -53,13 +53,15 @@ After changing the runtime or anything in `src/`, run `./build.sh`.
 ./uitest.py --probe next --rows      # press one key; show the display before and after
 ./uitest.py --list
 ./uitest.py --serial                 # the firmwares one after the other
+UITEST_STEP_TIMES=1 ./uitest.py --fw 2.6.0 --scenario keys   # each step's start time too
 ```
 
 Output is one PASS/FAIL line per step; the exit status is non-zero on any failure. The
 firmwares run at the same time, each in its own run of `uitest.py` (their chroots, buses and
 services are separate), and their results print one firmware after the other. Within a
 firmware, scenarios that run as the same device model run together, since a model change
-restarts the services. The whole suite takes about 6 minutes.
+restarts the services. Each firmware ends with a TIME line: its total and its slowest
+scenarios. The whole suite takes about 9 minutes.
 
 | Scenario | Covers |
 |---|---|

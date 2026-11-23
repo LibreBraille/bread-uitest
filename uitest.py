@@ -16,7 +16,7 @@ namespace, read-only /proc and /sys, private /dev). Configuration: local.conf.
   uitest.py --probe space+dot4    # press one key, print display before/after
   uitest.py --list
 """
-import argparse, importlib.util, os, re, subprocess, sys, time
+import argparse, importlib.util, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1499,9 +1499,13 @@ def run_scenario(sim, name):
         run(['sudo', 'install', '-D', '-m', '755', str(adapter), f'{sim.root}{target}'])
         sim.preload = target
     sim.use_model(scenario_model(sim.fw, sc), sc.get('keyboard'))
+    sim_started = time.time()
     sim.start_harness(sc['toggle_only'])
     results = []
+    step_times = os.environ.get('UITEST_STEP_TIMES')
     for kind, arg in sc['steps']:
+        if step_times:
+            print(f'STEP  [{sim.fw}] {name} {time.time() - sim_started:.1f} s: {kind} {arg!r}'[:160], flush=True)
         if kind == 'press':
             sim.press(arg); ok, detail = True, ''
         elif kind == 'type':
@@ -1634,13 +1638,17 @@ def main():
 
 def run_parallel(fws, names):
     """Each firmware in its own run of this script, at the same time (their chroots, buses and
-    services are separate); their results are printed one firmware after another."""
-    runs = [(fw, subprocess.Popen([sys.executable, __file__, '--fw', fw, '--scenario', ','.join(names)],
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
-            for fw in fws]
+    services are separate); their results are printed one firmware after another. Each writes to
+    a file, not a pipe: a pipe not yet read fills, and its run stops until the one before ends."""
+    runs = []
+    for fw in fws:
+        out = tempfile.TemporaryFile('w+')
+        runs.append((fw, out, subprocess.Popen([sys.executable, __file__, '--fw', fw, '--scenario', ','.join(names)],
+                                               stdout=out, stderr=subprocess.STDOUT, text=True)))
     failed = 0
-    for fw, proc in runs:
-        lines = proc.communicate()[0].rstrip('\n').split('\n')
+    for fw, out, proc in runs:
+        proc.wait(); out.seek(0)
+        lines = out.read().rstrip('\n').split('\n')
         m = re.fullmatch(r'(\d+) failure\(s\)', lines[-1]) if lines else None
         if m:
             failed += int(m.group(1)); lines = lines[:-1]
