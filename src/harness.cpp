@@ -31,6 +31,8 @@
  *     show ID                    brt_show_container
  *     destroy ID                 brt_destroy_container
  *     speak TEXT                 brt_speak (with the current generation as the lease)
+ *     say TEXT / sayafter TEXT   brt_say / brt_say_after
+ *     feedback TYPE              brt_feedback
  *     home                       brt_home
  *     quit                       leave the poll loop: brt_close, then exit
  *     stress SECONDS             relabel row 0 every poll; every 10th, rebuild the rows with a
@@ -248,6 +250,12 @@ struct Harness {
             BrtState state{};
             rc = brt_state(rt, &state);
             if (rc >= 0) rc = brt_speak(rt, state.generation, text.c_str());
+        } else if (op == "say" || op == "sayafter") {
+            std::string text; std::getline(in >> std::ws, text);
+            rc = op == "say" ? brt_say(rt, text.c_str()) : brt_say_after(rt, text.c_str());
+        } else if (op == "feedback") {
+            int type = 0; in >> type;
+            rc = brt_feedback(rt, type);
         } else if (op == "home") {
             rc = brt_home(rt);
         } else if (op == "quit") {

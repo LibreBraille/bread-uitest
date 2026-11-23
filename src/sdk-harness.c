@@ -14,6 +14,8 @@
  *                                                surface, presented again on every poll
  *     dots CELL MASK / nodots                    set one cell of the frame's dot overlay / clear it
  *     speak TEXT                                 bread_app_speak
+ *     speakafter TEXT                            bread_app_speak_after
+ *     feedback TYPE                              bread_app_feedback
  *     state                                      bread_app_state, logged as "state focused F root R surface S current C"
  *     insert SCREEN INDEX ID TEXT                bread_app_insert_row
  *     remove SCREEN INDEX                        bread_app_remove_row
@@ -166,6 +168,8 @@ static int command(BreadApp *app, char *line, int *quit) {
     if (!strcmp(op, "dots") && sscanf(line, "%*s %u %u", &a, &b) == 2 && a < 40) { frame_dots[a] = (uint8_t)b; has_dots = 1; return 0; }
     if (!strcmp(op, "nodots")) { memset(frame_dots, 0, sizeof frame_dots); has_dots = 0; return 0; }
     if (!strcmp(op, "speak")) return bread_app_speak(app, rest(line, 1));
+    if (!strcmp(op, "speakafter")) return bread_app_speak_after(app, rest(line, 1));
+    if (!strcmp(op, "feedback") && sscanf(line, "%*s %u", &a) == 1) return bread_app_feedback(app, (int)a);
     if (!strcmp(op, "state")) {
         BrtState s; int rc = bread_app_state(app, &s);
         if (!rc) fprintf(stderr, "[harness] state focused %d root %d surface %d current %u\n",

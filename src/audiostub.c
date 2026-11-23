@@ -11,8 +11,10 @@
  *     0 TTS     string text, u32 voice, i32 flags
  *     1 audio   string file, string fallback text, u32 flags
  *     2 stream  string url, string alternative text, u32 voice
- * Text can carry engine tags such as \pau=300\, which are removed. playFile (issbi) logs its
- * fallback text. Each of these "plays" for 400 ms: then the queueDoneEvent(i priority) signal
+ * A phrase sent with the interrupt flag clear (the boolean argument: queued after what is being
+ * said) is logged with the member "queued" instead. Text can carry engine tags such as \pau=300\,
+ * which are removed. playFile (issbi) logs its
+ * fallback text, after a line [SOUND] file; playBeep (i) logs [SOUND] beep N. Each of these "plays" for 400 ms: then the queueDoneEvent(i priority) signal
  * follows, as the real server sends when a priority's queue has drained (what waits for speech to
  * finish, such as DiffPrompt's completed-callback thread, needs it, and starts waiting only after
  * asking to speak). Set AUDIOSTUB_TRACE to also log
@@ -23,7 +25,8 @@
  * (NLS_AUDIO_CAPTURE_SOCKET), and the worker voices them with a synthesizer over ALSA. A
  * datagram (adapter 0.6-4) is "NLA1", a 4-byte kind (8 a row, 7 deleted text, 01 02 a phrase),
  * the sender's 4-byte process ID, then the text. Each is logged like the D-Bus speech, as
- *     [TTS] capture: "text"
+ *     [TTS] captureK: "text"
+ * with K the datagram's kind (its first byte),
  * and anything else as [CAPTURE] payload, with bytes outside printable ASCII written as \xNN. */
 #include <dbus/dbus.h>
 #include <pthread.h>
@@ -67,41 +70,50 @@ static int take_str(const unsigned char *p, size_t size, size_t *at, const char 
     if (!take_u32(p, size, at, len) || *at + *len > size) return 0;
     *s = (const char *)p + *at; *at += *len; return 1;
 }
+static const char *mixed_member = "playMixed";
 static void mixed(const unsigned char *p, size_t size) {
     size_t at = 0;
     while (at < size) {
         unsigned type = p[at++]; const char *a, *b; uint32_t la, lb, x;
         if (type == 0) {
             if (!take_str(p, size, &at, &a, &la) || !take_u32(p, size, &at, &x) || !take_u32(p, size, &at, &x)) break;
-            say("playMixed", a, la);
+            say(mixed_member, a, la);
         } else if (type == 1 || type == 2) {
             if (!take_str(p, size, &at, &a, &la) || !take_str(p, size, &at, &b, &lb) || !take_u32(p, size, &at, &x)) break;
-            say("playMixed", b, lb);
+            say(mixed_member, b, lb);
         } else {
             fprintf(stderr, "[audiostub] playMixed: unknown record type %u\n", type); break;
         }
     }
 }
 static void speech(DBusMessage *m, const char *member) {
-    DBusMessageIter it;
+    DBusMessageIter it; const char *label = member;
+    if (!dbus_message_iter_init(m, &it)) return;
+    do if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_BOOLEAN) {
+        dbus_bool_t interrupt = TRUE; dbus_message_iter_get_basic(&it, &interrupt);
+        if (!interrupt && strcmp(member, "playFile")) label = "queued";
+        break;
+    } while (dbus_message_iter_next(&it));
     if (!dbus_message_iter_init(m, &it)) return;
     int strings = 0;
     do {
         int t = dbus_message_iter_get_arg_type(&it);
         if (t == DBUS_TYPE_STRING) {
             const char *s; dbus_message_iter_get_basic(&it, &s);
-            /* playFile: the first string is the file, the second its fallback text. */
-            if (++strings == (strcmp(member, "playFile") ? 1 : 2)) { say(member, s, strlen(s)); return; }
+            /* playFile: the first string is the file (logged as [SOUND] file), the second its
+             * fallback text. */
+            if (strings == 0 && !strcmp(member, "playFile")) { fprintf(stderr, "[SOUND] %s\n", s); fflush(stderr); }
+            if (++strings == (strcmp(member, "playFile") ? 1 : 2)) { say(label, s, strlen(s)); return; }
         } else if (t == DBUS_TYPE_ARRAY) {
             DBusMessageIter items; dbus_message_iter_recurse(&it, &items);
             int inner = dbus_message_iter_get_arg_type(&items);
             if (inner == DBUS_TYPE_BYTE && !strcmp(member, "playMixed")) {
                 const unsigned char *bytes; int n;
                 dbus_message_iter_get_fixed_array(&items, &bytes, &n);
-                mixed(bytes, (size_t)n); return;
+                mixed_member = label; mixed(bytes, (size_t)n); return;
             }
             if (inner == DBUS_TYPE_STRING) {
-                do { const char *s; dbus_message_iter_get_basic(&items, &s); say(member, s, strlen(s)); }
+                do { const char *s; dbus_message_iter_get_basic(&items, &s); say(label, s, strlen(s)); }
                 while (dbus_message_iter_next(&items));
                 return;
             }
@@ -116,6 +128,12 @@ static DBusHandlerResult handler(DBusConnection *c, DBusMessage *m, void *u) {
         fprintf(stderr, "[call] %s.%s(%s) from %s\n", dbus_message_get_interface(m) ? dbus_message_get_interface(m) : "",
                 member ? member : "", dbus_message_get_signature(m), dbus_message_get_sender(m));
         fflush(stderr);
+    }
+    if (member && !strcmp(member, "playBeep")) {        /* a tone: [SOUND] beep N */
+        dbus_int32_t tone = -1; DBusMessageIter it;
+        if (dbus_message_iter_init(m, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_INT32)
+            dbus_message_iter_get_basic(&it, &tone);
+        fprintf(stderr, "[SOUND] beep %d\n", (int)tone); fflush(stderr);
     }
     DBusMessage *reply = dbus_message_new_method_return(m);
     if (member && (listed(TRUE_ANSWERS, member) || listed(FALSE_ANSWERS, member))) {
@@ -158,7 +176,8 @@ static void *capture(void *unused) {
         ssize_t n = recv(fd, packet, sizeof packet, 0);
         if (n < 0) continue;
         if (n >= 12 && !memcmp(packet, "NLA1", 4)) {
-            flockfile(stderr); say("capture", (const char *)packet + 12, (size_t)n - 12); funlockfile(stderr);
+            char member[16]; snprintf(member, sizeof member, "capture%u", packet[4]);
+            flockfile(stderr); say(member, (const char *)packet + 12, (size_t)n - 12); funlockfile(stderr);
             continue;
         }
         char out[4 * sizeof packet + 1]; size_t k = 0;

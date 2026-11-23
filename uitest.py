@@ -365,6 +365,18 @@ class Sim:
         said = self.spoken()
         return said == want, said
 
+    def wait_queued(self, want, timeout=8):
+        """A phrase containing WANT was spoken since the last mark queued after other speech (the
+        audio server's interrupt flag clear; audiostub logs it as "queued")."""
+        end = time.time() + timeout; seen = []
+        while time.time() < end:
+            text = self.speech_text()[getattr(self, 'speech_mark', 0):]
+            seen = re.findall(r'^\[TTS\] (\w+): "(.*)"$', text, re.M)
+            if any(m == 'queued' and want in t for m, t in seen):
+                return True, seen
+            time.sleep(0.1)
+        return False, seen
+
     def silent(self, seconds):
         time.sleep(seconds)
         said = self.spoken()
@@ -488,6 +500,21 @@ class Sim:
             time.sleep(0.1)
         return False, seen
 
+    def sounds(self):
+        """Sound files and tones played through the audio server since the last mark (audiostub's
+        [SOUND] lines: a file's name, or "beep N")."""
+        text = self.speech_text()[getattr(self, 'speech_mark', 0):]
+        return [p.split('/')[-1] for p in re.findall(r'^\[SOUND\] (.*)$', text, re.M)]
+
+    def beeped(self, want, timeout=30):
+        """WANT (a sound file's name, or "beep N") played since the last mark, as the notification
+        centre plays a dialog's FEEDBACK or brt_feedback's. Long timeout: the centre is a separate
+        process, slow on 2.6 while both firmwares run."""
+        end = time.time() + timeout
+        while time.time() < end and want not in self.sounds():
+            time.sleep(0.1)
+        return want in self.sounds(), self.sounds()
+
     def no_event(self, seconds):
         time.sleep(seconds)
         seen = re.findall(r'event (\w+ container \d+ row \d+ value -?\d+)', self.log_text()[self.mark:])
@@ -594,6 +621,11 @@ class Sim:
 #        ('said', text | [texts])     spoken since the last action: a phrase containing text (a list:
 #                                     phrases containing each, in that order)
 #        ('said_exactly', [texts])    exactly these phrases were spoken since the last action
+#        ('queued', text)             spoken since the last action after other speech, not interrupting it
+#        ('beeped', file)             the sound FILE (its name) or "beep N" played (a feedback sound)
+#        ('nosound', seconds)         no sound played since the last action, for this long
+#        ('feedback', file)           as beeped, but none on the NLS eReader (model 5), whose firmware
+#                                     plays no feedback sounds
 #        ('silent', seconds)          nothing spoken since the last action, for this long
 #        ('gap', (text, note))        a known gap: TEXT should be spoken but is not yet. Passes either
 #                                     way; the detail says whether the gap is still there
@@ -1060,6 +1092,9 @@ SCENARIOS = {
         ('cmd', 'show 5'), ('said_exactly', ['Alpha']),           # once, not twice
         ('press', 'exit'), ('said', 'Speed: Fast'),
         ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
+        ('cmd', 'say First phrase'), ('said', 'First phrase'),           # brt_say interrupts
+        ('cmd', 'sayafter Second phrase'), ('queued', 'Second phrase'),    # brt_say_after does not
+        ('cmd', 'feedback 6'), ('beeped', 'BeepError.wav'),             # brt_feedback: the error tone
     ]),
     # The NLS eReader with Cellshock's nls-speech: the real adapter preloaded into the test app,
     # as bread-app-run does. Same wording as the firmware path except gaps in the adapter (to be
@@ -1094,6 +1129,8 @@ SCENARIOS = {
         ('cmd', 'show 5'), ('said_exactly', ['Alpha']),           # once, not twice
         ('press', 'exit'), ('said', 'Speed: Fast'),
         ('cmd', 'speak Hello from the app'), ('said', 'Hello from the app'),   # brt_speak
+        ('cmd', 'sayafter Second phrase'), ('said', 'Second phrase'),     # brt_say_after
+        ('cmd', 'feedback 6'), ('nosound', 2),         # the eReader's firmware plays no feedback sounds
         ('cmd', 'document 50 0 Help|First paragraph line one.\\nSecond paragraph here.'),
         ('cmd', 'show 50'), ('said', 'First paragraph line one.'),      # nls-speech adds its name
         ('press', 'next'), ('said_exactly', ['Second paragraph here.']),   # the runtime speaks it
@@ -1210,7 +1247,8 @@ SCENARIOS = {
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
     # (Exit leaves its field's edit, then the form); a wait screen fed by a thread; a document; the
     # file picker saving and opening a file; rows loaded on a thread; a folding row with a status
-    # row; a toast. (Leaving the foreground needs a home app to go to, which the sim does not run.)
+    # row; a toast; an error tone. (Leaving the foreground needs a home app to go to, which the sim
+    # does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),                     # loaded on a thread (until then: loading)
         ('press', 'next'), ('display', 'water plants: off'),
@@ -1268,6 +1306,10 @@ SCENARIOS = {
         ('logged', 'tasks: synced'), ('display', 'summary'),
         ('press', 'menu-key'), ('press', 'prev'), ('display', 'remind'), ('press', 'enter'),
         ('logged', 'tasks: reminded 2'),
+        # Clear done with none done: the error tone (none on the NLS eReader) and a word.
+        ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'),
+        ('display', 'clear done'), ('press', 'enter'), ('logged', 'tasks: nothing to clear'),
+        ('feedback', 'BeepError.wav'),
     ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
@@ -1276,6 +1318,8 @@ SCENARIOS = {
         ('cmd', 'frame hello world'), ('cmd', 'surface 5 0'), ('display', 'hello world'), ('said', 'hello world'),
         ('cmd', 'speak four five'), ('said', 'four five'),
         ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'First action'),
+        ('cmd', 'speakafter six seven'), ('queued', 'six seven'),
+        ('cmd', 'feedback 8'), ('beeped', 'BeepInvalidKey.wav'),
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
     ]),
     'sdk': dict(toggle_only=False, app='sdk', steps=[
@@ -1430,6 +1474,17 @@ def run_scenario(sim, name):
             ok, said = sim.silent(arg); detail = f'spoken {said}'
         elif kind == 'said':
             ok, said = sim.wait_said(arg); detail = f'spoken {said[-6:]}'
+        elif kind == 'queued':
+            ok, said = sim.wait_queued(arg); detail = f'spoken {said[-6:]}'
+        elif kind == 'beeped':
+            ok, seen = sim.beeped(arg); detail = f'played {seen}'
+        elif kind == 'feedback':
+            if sim.model() == 5:
+                time.sleep(2); seen = sim.sounds(); ok, detail = not seen, f'NLS eReader, played {seen}'
+            else:
+                ok, seen = sim.beeped(arg); detail = f'played {seen}'
+        elif kind == 'nosound':
+            time.sleep(arg); seen = sim.sounds(); ok, detail = not seen, f'played {seen}'
         elif kind == 'event':
             ok, seen = sim.wait_event(arg); detail = f'events {seen}'
         elif kind == 'pause':
