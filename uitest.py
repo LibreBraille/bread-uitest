@@ -1204,10 +1204,10 @@ SCENARIOS = {
         ('cmd', 'system 2 0 1 0 Delete the book?|delete|keep'), ('notified', 'Delete the book?'),
         ('cmd', 'systemclose'),
         ('cmd', 'system 2 0 1 0 Leave?|||Details|The download stops'), ('notified', 'Leave?'), ('cmd', 'systemclose'),
-        ('cmd', 'system 2 6 2 1 Battery low. Shut down?'), ('notified', 'Battery low. Shut down?'),
+        ('cmd', 'system 2 6 0 1 Battery low. Shut down?'), ('notified', 'Battery low. Shut down?'),
         ('cmd', 'systemclose'),
         ('reject', 'system 2 0 1 0 Which?|only one'), ('reject', 'system 1 0 1 0 Hello|a|b'),
-        ('reject', 'system 2 0 1 8 Bad flag'), ('reject', 'system 3 0 1 0 No such kind'), ('reject', 'systemclose 999'),
+        ('reject', 'system 2 0 1 8 Bad flag'), ('reject', 'system 2 0 2 0 Fatal?'), ('reject', 'system 3 0 1 0 No such kind'), ('reject', 'systemclose 999'),
         ('stable', 'First action'),
     ]),
     'sdk-canback': dict(toggle_only=False, app='sdk', steps=[
