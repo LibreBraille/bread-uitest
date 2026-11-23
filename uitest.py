@@ -1286,8 +1286,8 @@ SCENARIOS = {
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
     # (Exit leaves its field's edit, then the form); a wait screen fed by a thread; a document; the
     # file picker saving and opening a file; rows loaded on a thread; a folding row with a status
-    # row; a toast; an error tone; hot keys. (Leaving the foreground needs a home app to go to,
-    # which the sim does not run.)
+    # row, opened on Enter and folded on keys; a toast; an error tone; hot keys; type-ahead.
+    # (Leaving the foreground needs a home app to go to, which the sim does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),                     # loaded on a thread (until then: loading)
         ('press', 'next'), ('display', 'water plants: off'),
@@ -1336,9 +1336,9 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'tasks.txt'), ('press', 'enter'), ('display', 'do you want to'),
         ('press', 'next'), ('display', 'yes'), ('press', 'enter'),
         ('logged', 'tasks: exported /mnt/user/userdata/tasks.txt'), ('display', 'bread: off'),
-        # A folding summary row: Enter opens it to a status row; the menu key offers hide first.
+        # A folding summary row: Enter+O opens it to a status row; the menu key offers hide first.
         # The sync runs on a thread, its progress sent back to the wait screen and a progress row.
-        ('type', 's'), ('display', 'summary'), ('press', 'enter'), ('logged', 'tasks: summary true'),
+        ('type', 's'), ('display', 'summary'), ('press', 'space+dots1358'), ('logged', 'tasks: summary true'),
         ('press', 'next'), ('display', '0 of 2 done'), ('press', 'prev'), ('display', 'summary'),
         ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('press', 'next'), ('press', 'next'), ('display', 'sync'), ('press', 'enter'),
@@ -1359,6 +1359,11 @@ SCENARIOS = {
         ('display', 'yes'), ('press', 'enter'), ('logged', 'tasks: deleted'),
         ('type', 's'), ('display', 'summary'),
         ('press', 'space+dots12358'), ('feedback', 'BeepInvalidKey.wav'), ('stable', 'summary'),
+        # Enter on the summary opens its counts; Enter+C folds it. Letters typed quickly find a row.
+        ('press', 'enter'), ('display', '⢆ tasks, 0 done'),             # the cursor on the 2
+        ('press', 'exit'), ('display', 'summary'),
+        ('press', 'space+dots148'), ('logged', 'tasks: summary false'),
+        ('type', 'ad'), ('display', 'add task'),
     ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
