@@ -346,6 +346,11 @@ class Sim:
         self.mark = len(self.log_text())
         self.speech_mark = len(self.speech_text())
         self.notify_mark = len(read(self.root / NOTIFICATION_LOG.lstrip('/')))
+        self.app_log_mark = len(self.app_log())
+
+    def app_log(self):
+        """The firmware's own log for the test app (log4cplus, /tmp/APP.log)."""
+        return read(self.root / 'tmp' / f'{APP}.log')
 
     def speech_text(self):
         return read(f'{self.root}{SPEECH_LOG}')
@@ -620,6 +625,9 @@ class Sim:
 #        ('noevent', seconds)         no runtime event for this long
 #        ('nokey', seconds)           no key event (brt_set_keys) for this long
 #        ('pause', None)              baker's onPause, as when focus moves to the menu
+#        ('kept', seconds)            the firmware didn't take a key on to the main menu (its "No
+#                                     Container handled this, escaping to main menu", which an
+#                                     unhandled Exit leaves the app with) since the last action
 # Scenarios with app='sdk' run bread-sdk-harness (the Bread SDK, app.h, with a widget root);
 # its events use the same lines, with 'back' for BREAD_EVENT_BACK.
 #        ('said', text | [texts])     spoken since the last action: a phrase containing text (a list:
@@ -1213,7 +1221,7 @@ SCENARIOS = {
     'sdk-canback': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('cmd', 'canback 0 1'),                                          # root now keeps its own Exit
-        ('press', 'exit'), ('event', 'back 0'),                         # Exit still reports back...
+        ('press', 'exit'), ('event', 'back 0'), ('kept', 1),             # Exit still reports back...
         ('cmd', 'rows 0 1=Stayed'), ('display', 'Stayed'),             # ...but the app stayed open and responsive
         ('cmd', 'canback 0 0'),                                          # root leaves the app again
         ('cmd', 'quit'), ('sleep', 1), ('pause', None), ('exited', None),
@@ -1345,7 +1353,7 @@ SCENARIOS = {
         ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('display', 'import'), ('press', 'enter'), ('display', 'tasks.txt'),
-        ('press', 'exit'), ('display', 'internal memory'), ('press', 'enter'), ('display', 'tasks.txt'),
+        ('press', 'exit'), ('display', 'internal memory'), ('kept', 0), ('press', 'enter'), ('display', 'tasks.txt'),
         ('press', 'enter'), ('logged', 'tasks: imported 1'), ('display', 'bread: off'),
         # Export again: a new folder from the picker's menu (its row says folder, by message id,
         # and is in hand), then the existing file's row takes its name and asks before overwriting.
@@ -1424,7 +1432,7 @@ SCENARIOS = {
         ('display', 'Second action'),
         ('cmd', 'push 5 0'), ('cmd', 'rows 5 1=Reused'), ('display', 'Reused'),   # destroyed: id free
         ('cmd', 'push 6 1'), ('cmd', 'rows 6 1=Manual'), ('display', 'Manual'), ('top', 6),
-        ('press', 'exit'), ('event', 'back 6'), ('stable', 'Manual'),    # the app decides
+        ('press', 'exit'), ('event', 'back 6'), ('kept', 1), ('stable', 'Manual'),   # the app decides; the firmware doesn't leave
         ('cmd', 'pop 5'), ('display', 'Second action'), ('top', 0),      # 5 and 6 above it
         ('cmd', 'message 8 1500 0 Note'), ('display', 'Note'), ('event', 'closed 8 1'), ('top', 0),
         ('cmd', 'document 70 One.\\nTwo.'), ('display', '⣕ne.'), ('top', 70),
@@ -1546,6 +1554,9 @@ def run_scenario(sim, name):
             ok, seen = sim.no_event(arg); detail = f'events {seen}'
         elif kind == 'sleep':
             time.sleep(arg); ok, detail = True, ''
+        elif kind == 'kept':
+            time.sleep(arg); escaped = sim.app_log()[sim.app_log_mark:].count('escaping to main menu')
+            ok, detail = not escaped, f'escaped {escaped}'
         elif kind == 'noreport':
             time.sleep(arg); rows = sim.events()[1]; ok, detail = not rows, f'rows {rows}'
         elif kind == 'state':
