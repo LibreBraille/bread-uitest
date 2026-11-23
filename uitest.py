@@ -1208,17 +1208,18 @@ SCENARIOS = {
     # a check box flipped; the menu key's actions (the row's, then the screen's); a rename in a value
     # dialog (the old name selected, so typing replaces it) relabelling the row in place; a delete
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
-    # (Exit leaves its field's edit, then the form); a wait screen ended by timers; a document; the
-    # file picker saving and opening a file.
+    # (Exit leaves its field's edit, then the form); a wait screen fed by a thread; a document; the
+    # file picker saving and opening a file; rows loaded on a thread; a folding row with a status
+    # row; a toast. (Leaving the foreground needs a home app to go to, which the sim does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
-        ('display', 'add task'),
+        ('display', 'add task'),                     # loaded on a thread (until then: loading)
         ('press', 'next'), ('display', 'water plants: off'),
         ('press', 'enter'), ('display', 'water plants: on'), ('logged', 'tasks: water plants done true'),
         ('press', 'menu-key'), ('display', 'rename'), ('press', 'enter'), ('display', 'task ⣏⢺⢁⢞⢑⢗⢀⢏⢇⢁⢝⢞⢎ ⣹'),
         ('type', 'milk'), ('press', 'enter'), ('logged', 'tasks: renamed to milk'), ('display', 'milk: on'),
         ('press', 'menu-key'), ('press', 'next'), ('display', 'delete'), ('press', 'enter'),
         ('display', 'delete this task?'), ('press', 'next'), ('display', 'yes'), ('press', 'enter'),
-        ('logged', 'tasks: deleted'), ('display', 'add task'),
+        ('logged', 'tasks: deleted'), ('display', 'summary'), ('press', 'prev'), ('display', 'add task'),
         ('press', 'enter'), ('display', 'task ⣏⢀⣹'), ('type', 'bread'), ('press', 'enter'),
         ('logged', 'tasks: added bread'), ('display', 'bread: off'),
         ('press', 'menu-key'), ('display', 'rename'),
@@ -1258,6 +1259,15 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'tasks.txt'), ('press', 'enter'), ('display', 'do you want to'),
         ('press', 'next'), ('display', 'yes'), ('press', 'enter'),
         ('logged', 'tasks: exported /mnt/user/userdata/tasks.txt'), ('display', 'bread: off'),
+        # A folding summary row: Enter opens it to a status row; the menu key offers hide first.
+        # The sync runs on a thread, its progress sent back to the wait screen and a progress row.
+        ('type', 's'), ('display', 'summary'), ('press', 'enter'), ('logged', 'tasks: summary true'),
+        ('press', 'next'), ('display', '0 of 2 done'), ('press', 'prev'), ('display', 'summary'),
+        ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('press', 'next'), ('press', 'next'), ('display', 'sync'), ('press', 'enter'),
+        ('logged', 'tasks: synced'), ('display', 'summary'),
+        ('press', 'menu-key'), ('press', 'prev'), ('display', 'remind'), ('press', 'enter'),
+        ('logged', 'tasks: reminded 2'),
     ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
