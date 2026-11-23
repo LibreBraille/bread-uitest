@@ -16,6 +16,7 @@
  *     speak TEXT                                 bread_app_speak
  *     speakafter TEXT                            bread_app_speak_after
  *     feedback TYPE                              bread_app_feedback
+ *     keys SCREEN FLAGS [CODE...]                bread_app_keys (codes in C notation: 0xf817)
  *     state                                      bread_app_state, logged as "state focused F root R surface S current C"
  *     insert SCREEN INDEX ID TEXT                bread_app_insert_row
  *     remove SCREEN INDEX                        bread_app_remove_row
@@ -88,6 +89,11 @@ static int command(BreadApp *app, char *line, int *quit) {
         return bread_app_add_text(app, a, b, spec, bar ? bar + 1 : "", c);
     }
     if (!strcmp(op, "push") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_push(app, a, b);
+    if (!strcmp(op, "keys") && sscanf(line, "%*s %u %u", &a, &b) == 2) {
+        uint32_t codes[32]; size_t n = 0; const char *p = rest(line, 3);
+        while (*p && n < 32) { char *end; unsigned long v = strtoul(p, &end, 0); if (end == p) break; codes[n++] = (uint32_t)v; p = end; while (*p == ' ') p++; }
+        return bread_app_keys(app, a, codes, n, b);
+    }
     if (!strcmp(op, "canback") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_can_back(app, a, b);
     if (!strcmp(op, "insert") && sscanf(line, "%*s %u %u %u", &a, &b, &c) == 3) return bread_app_insert_row(app, a, b, c, rest(line, 4));
     if (!strcmp(op, "remove") && sscanf(line, "%*s %u %u", &a, &b) == 2) return bread_app_remove_row(app, a, b);
@@ -222,7 +228,7 @@ int main(int argc, char **argv) {
             else
                 fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n", now_s(),
                         e.kind == BREAD_EVENT_BACK ? "back" : e.kind == BREAD_EVENT_CLOSED ? "closed"
-                        : e.kind == BREAD_EVENT_FOCUSED ? "focused" : e.kind == BREAD_EVENT_MENU ? "menu" : "answered",
+                        : e.kind == BREAD_EVENT_FOCUSED ? "focused" : e.kind == BREAD_EVENT_MENU ? "menu" : e.kind == BREAD_EVENT_KEY ? "key" : "answered",
                         e.screen, e.row, e.value);
             if (e.kind == BREAD_EVENT_ANSWERED && e.value == 1) {   /* a value dialog's text: until the next poll */
                 char text[256];

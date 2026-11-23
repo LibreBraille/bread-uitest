@@ -615,6 +615,7 @@ class Sim:
 #        ('translated', (speech, id, text))  brt_translate / bread_app_translate gives TEXT
 #        ('translates', [id, ...])    each translates (not to itself); one command (SDK app)
 #        ('noevent', seconds)         no runtime event for this long
+#        ('nokey', seconds)           no key event (brt_set_keys) for this long
 #        ('pause', None)              baker's onPause, as when focus moves to the menu
 # Scenarios with app='sdk' run bread-sdk-harness (the Bread SDK, app.h, with a widget root);
 # its events use the same lines, with 'back' for BREAD_EVENT_BACK.
@@ -877,6 +878,37 @@ SCENARIOS = {
         ('press', 'menu-key'), ('event', 'menu 5 0 -1'),                # no rows
         ('press', 'exit'), ('event', 'closed 5 0'), ('display', 'Name ⣏Bob ⣹'),
         ('press', 'enter'), ('press', 'menu-key'), ('noevent', 1.5),      # editing the field
+    ]),
+    # Keys an app takes (brt_set_keys): codes as the firmware gives them (Space+R 0xf817, Space+Enter+T
+    # 0xf89e, Space with Backspace and Enter 0xf8c0, Next thumb key 0x800000), before the firmware,
+    # even one it binds (Enter+T shows the time); keys left out keep the firmware's meaning. With
+    # BRT_KEYS_UNHANDLED, also what nothing in the firmware handles (a typed r, Enter+R), but not its
+    # own commands (Enter+T) or Exit. Not while a text field is being edited.
+    'keys': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('press', 'space+dots1235'), ('feedback', 'BeepInvalidKey.wav'), ('nokey', 1),   # unbound
+        ('cmd', 'keys 0 0 0xf817 0xf89e 0xf8c0 0x800000'),
+        ('press', 'next'), ('display', 'Second action'),
+        ('press', 'space+dots1235'), ('event', 'key 0 2 63511'), ('nosound', 1),
+        ('press', 'space+dots23458'), ('event', 'key 0 2 63646'), ('stable', 'Second action'),
+        ('press', 'space+dots78'), ('event', 'key 0 2 63680'),
+        ('press', 'thumb-next'), ('event', 'key 0 2 8388608'), ('stable', 'Second action'),
+        ('press', 'enter'), ('event', 'activated 0 2'),                  # not taken: the firmware's
+        ('cmd', 'keycommand 0xf89e PlatformBaseApp'), ('logged', 'keycommand 0xf89e PlatformBaseApp = 1 ShowTime'),
+        ('cmd', 'keycommand 0xf817 Container'), ('logged', 'keycommand 0xf817 Container = 0'),
+        ('cmd', 'keys 0 1'),                                             # unhandled keys only
+        ('press', 'space+dots1235'), ('event', 'key 0 2 63511'),
+        ('press', 'space+dots12358'), ('event', 'key 0 2 63639'),
+        ('type', 'r'), ('event', 'key 0 2 10263'),                       # a typed r
+        ('press', 'prev'), ('display', 'First action'), ('nokey', 1),     # the list's own key
+        ('cmd', 'text 20 0 Name|Bob'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        ('display', 'Name ⣏Bob ⣹'),
+        ('press', 'enter'), ('type', 'r'), ('nokey', 1.5),                # typing into the field
+        ('press', 'enter'),
+        ('cmd', 'container 5 0 Sub'), ('cmd', 'use 5'), ('cmd', 'rows 51=Alpha'), ('cmd', 'keys 5 1'),
+        ('cmd', 'show 5'),
+        ('display', 'Alpha'), ('press', 'space+dots1235'), ('event', 'key 5 51 63511'),
+        ('press', 'exit'), ('event', 'closed 5 0'),                       # Exit stays the firmware's
     ]),
     # The firmware's value dialog: it opens editing its field (typing replaces the value); Enter
     # or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back;
@@ -1151,6 +1183,13 @@ SCENARIOS = {
     # closed by the firmware or answered, and the SDK pops and destroys them; manual back; pop.
     # bread_app_can_back: a root list that handles Exit itself (reports BACK, stays open) instead of
     # letting the app close -- so an app that renders its own pages on the root can go up a level.
+    # bread_app_keys: a key the root list takes arrives as BREAD_EVENT_KEY with the focused row.
+    'sdk-keys': dict(toggle_only=False, app='sdk', steps=[
+        ('display', 'First action'), ('cmd', 'keys 0 0 0xf817 0xf89e'),
+        ('press', 'space+dots1235'), ('event', 'key 0 1 63511'),
+        ('press', 'space+dots23458'), ('event', 'key 0 1 63646'), ('stable', 'First action'),
+        ('cmd', 'keys 0 0'), ('press', 'space+dots1235'), ('nokey', 1.5),
+    ]),
     'sdk-canback': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('cmd', 'canback 0 1'),                                          # root now keeps its own Exit
@@ -1247,8 +1286,8 @@ SCENARIOS = {
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
     # (Exit leaves its field's edit, then the form); a wait screen fed by a thread; a document; the
     # file picker saving and opening a file; rows loaded on a thread; a folding row with a status
-    # row; a toast; an error tone. (Leaving the foreground needs a home app to go to, which the sim
-    # does not run.)
+    # row; a toast; an error tone; hot keys. (Leaving the foreground needs a home app to go to,
+    # which the sim does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),                     # loaded on a thread (until then: loading)
         ('press', 'next'), ('display', 'water plants: off'),
@@ -1310,6 +1349,16 @@ SCENARIOS = {
         ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'),
         ('display', 'clear done'), ('press', 'enter'), ('logged', 'tasks: nothing to clear'),
         ('feedback', 'BeepError.wav'),
+        # Keys: Enter+N adds a task, Enter+R renames and Backspace+D deletes the task in hand; a key
+        # the row in hand lacks gets the firmware's invalid-key sound.
+        ('press', 'space+dots13458'), ('display', 'task ⣏⢀⣹'), ('type', 'eggs'), ('press', 'enter'),
+        ('logged', 'tasks: added eggs'), ('display', 'eggs: off'),
+        ('press', 'space+dots12358'), ('sleep', 1.5), ('type', 'ham'), ('press', 'enter'),
+        ('logged', 'tasks: renamed to ham'), ('display', 'ham: off'),
+        ('press', 'space+dots1457'), ('display', 'delete this task?'), ('press', 'next'),
+        ('display', 'yes'), ('press', 'enter'), ('logged', 'tasks: deleted'),
+        ('type', 's'), ('display', 'summary'),
+        ('press', 'space+dots12358'), ('feedback', 'BeepInvalidKey.wav'), ('stable', 'summary'),
     ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
@@ -1452,6 +1501,9 @@ def run_scenario(sim, name):
             detail = 'logged' if ok else 'not logged'
         elif kind == 'notified':
             ok, seen = sim.notified(arg); detail = f'notifications {seen}'
+        elif kind == 'nokey':
+            ok, seen = sim.no_event(arg); seen = [e for e in seen if e.startswith('key ')]; ok = not seen
+            detail = f'key events {seen}'
         elif kind == 'noevent':
             ok, seen = sim.no_event(arg); detail = f'events {seen}'
         elif kind == 'sleep':

@@ -33,6 +33,8 @@
  *     speak TEXT                 brt_speak (with the current generation as the lease)
  *     say TEXT / sayafter TEXT   brt_say / brt_say_after
  *     feedback TYPE              brt_feedback
+ *     keys ID FLAGS [CODE...]    brt_set_keys (codes in C notation: 0xf817)
+ *     keycommand CODE CONTEXT    brt_key_command, logged as "keycommand CODE CONTEXT = RC NAME"
  *     home                       brt_home
  *     quit                       leave the poll loop: brt_close, then exit
  *     stress SECONDS             relabel row 0 every poll; every 10th, rebuild the rows with a
@@ -253,6 +255,16 @@ struct Harness {
         } else if (op == "say" || op == "sayafter") {
             std::string text; std::getline(in >> std::ws, text);
             rc = op == "say" ? brt_say(rt, text.c_str()) : brt_say_after(rt, text.c_str());
+        } else if (op == "keys") {
+            uint32_t id = 0; unsigned flags = 0; std::string word; std::vector<uint32_t> codes;
+            in >> id >> flags;
+            while (in >> word) codes.push_back(static_cast<uint32_t>(std::stoul(word, nullptr, 0)));
+            rc = brt_set_keys(rt, id, codes.data(), codes.size(), flags);
+        } else if (op == "keycommand") {
+            std::string code, context; in >> code >> context;
+            char name[96] = "";
+            rc = brt_key_command(rt, static_cast<uint32_t>(std::stoul(code, nullptr, 0)), context.c_str(), name, sizeof name);
+            std::fprintf(stderr, "[harness] keycommand %s %s = %d %s\n", code.c_str(), context.c_str(), rc, name);
         } else if (op == "feedback") {
             int type = 0; in >> type;
             rc = brt_feedback(rt, type);
@@ -360,7 +372,7 @@ int main(int argc, char **argv) {
         } else if (r == 1) {
             const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
                              : ev.kind == BRT_EVENT_ANSWERED ? "answered" : ev.kind == BRT_EVENT_FOCUSED ? "focused"
-                             : ev.kind == BRT_EVENT_MENU ? "menu" : "unknown";
+                             : ev.kind == BRT_EVENT_MENU ? "menu" : ev.kind == BRT_EVENT_KEY ? "key" : "unknown";
             std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
                          now_s(), kind, ev.container, ev.row, ev.value);
             if (ev.container >= 100 && (ev.kind == BRT_EVENT_CLOSED || ev.kind == BRT_EVENT_ANSWERED) && brt_destroy_container(h.rt, ev.container) < 0)
