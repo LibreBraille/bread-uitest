@@ -35,6 +35,10 @@
  *     feedback TYPE              brt_feedback
  *     keys ID FLAGS [CODE...]    brt_set_keys (codes in C notation: 0xf817)
  *     keycommand CODE CONTEXT    brt_key_command, logged as "keycommand CODE CONTEXT = RC NAME"
+ *     system KIND FEEDBACK PRIORITY FLAGS TEXT[|OPTION1|OPTION2[|TITLE|EXTRA]]
+ *                                brt_system_dialog (a TITLE without options: TEXT|||TITLE|EXTRA),
+ *                                logged as "system id ID"; its answer is event system
+ *     systemclose [ID]           brt_system_close; ID: the last made
  *     home                       brt_home
  *     quit                       leave the poll loop: brt_close, then exit
  *     stress SECONDS             relabel row 0 every poll; every 10th, rebuild the rows with a
@@ -59,6 +63,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+static uint32_t last_system = 0;   // the last system dialog made
 static double now_s() { struct timeval t; gettimeofday(&t, nullptr); return t.tv_sec + t.tv_usec / 1e6; }
 
 static int chk(const char *what, int rc) {
@@ -265,6 +270,21 @@ struct Harness {
             char name[96] = "";
             rc = brt_key_command(rt, static_cast<uint32_t>(std::stoul(code, nullptr, 0)), context.c_str(), name, sizeof name);
             std::fprintf(stderr, "[harness] keycommand %s %s = %d %s\n", code.c_str(), context.c_str(), rc, name);
+        } else if (op == "system") {
+            int kind = 0, feedback = 0, priority = 0; unsigned flags = 0; std::string rest;
+            in >> kind >> feedback >> priority >> flags; std::getline(in >> std::ws, rest);
+            std::vector<std::string> part; size_t at = 0;
+            for (size_t bar; (bar = rest.find('|', at)) != std::string::npos; at = bar + 1) part.push_back(rest.substr(at, bar - at));
+            part.push_back(rest.substr(at)); part.resize(5);
+            auto text = [&](int i) { return part[i].empty() ? nullptr : part[i].c_str(); };
+            BrtSystemDialog d{part[0].c_str(), text(1), text(2), text(3), text(4), feedback, priority, flags};
+            uint32_t uid = 0;
+            rc = brt_system_dialog(rt, kind, &d, &uid);
+            if (rc >= 0) { std::fprintf(stderr, "[harness] system id %u\n", uid); last_system = uid; }
+        } else if (op == "systemclose") {
+            uint32_t uid = last_system; std::string word;
+            if (in >> word) uid = static_cast<uint32_t>(std::stoul(word));
+            rc = brt_system_close(rt, uid);
         } else if (op == "feedback") {
             int type = 0; in >> type;
             rc = brt_feedback(rt, type);
@@ -372,7 +392,7 @@ int main(int argc, char **argv) {
         } else if (r == 1) {
             const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
                              : ev.kind == BRT_EVENT_ANSWERED ? "answered" : ev.kind == BRT_EVENT_FOCUSED ? "focused"
-                             : ev.kind == BRT_EVENT_MENU ? "menu" : ev.kind == BRT_EVENT_KEY ? "key" : "unknown";
+                             : ev.kind == BRT_EVENT_MENU ? "menu" : ev.kind == BRT_EVENT_KEY ? "key" : ev.kind == BRT_EVENT_SYSTEM ? "system" : "unknown";
             std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
                          now_s(), kind, ev.container, ev.row, ev.value);
             if (ev.container >= 100 && (ev.kind == BRT_EVENT_CLOSED || ev.kind == BRT_EVENT_ANSWERED) && brt_destroy_container(h.rt, ev.container) < 0)

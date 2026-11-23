@@ -12,16 +12,19 @@
 #include <sys/stat.h>
 #include <unistd.h>
 static DBusConnection*C;
+static const char*dest="com.humanware.app.terminal";  /* "to=NAME" in a sequence sends it to NAME */
 static void ev(unsigned char type,unsigned char st,unsigned code,unsigned char src){
-  DBusMessage*m=dbus_message_new_method_call("com.humanware.app.terminal","/key_event",
+  DBusMessage*m=dbus_message_new_method_call(dest,"/key_event",
     "hwcommon.key_event","onKeyEvent"); unsigned char mod=0;
   dbus_message_append_args(m,DBUS_TYPE_BYTE,&type,DBUS_TYPE_BYTE,&st,DBUS_TYPE_BYTE,&mod,
     DBUS_TYPE_UINT32,&code,DBUS_TYPE_BYTE,&src,DBUS_TYPE_INVALID);
   dbus_message_set_no_reply(m,TRUE);
   dbus_connection_send(C,m,0);dbus_connection_flush(C);dbus_message_unref(m);
 }
+static char to[256];
 static void tuple(const char*t,unsigned char src){
   unsigned ty,s,c;
+  if(!strncmp(t,"to=",3)){snprintf(to,sizeof to,"%s",t+3);dest=to;return;}
   if(sscanf(t,"%u:%u:%u",&ty,&s,&c)==3){ev((unsigned char)ty,(unsigned char)s,c,src);usleep(40000);}
 }
 static int serve(const char*fifo,const char*ack){
@@ -36,6 +39,7 @@ static int serve(const char*fifo,const char*ack){
     if(!dbus_connection_get_is_connected(C))return 1;
     char*save=NULL,*id=strtok_r(line," \n",&save),*src=strtok_r(NULL," \n",&save);
     if(!id||!src)continue;
+    dest="com.humanware.app.terminal";
     for(char*t;(t=strtok_r(NULL," \n",&save));)tuple(t,(unsigned char)atoi(src));
     fprintf(out,"done %s\n",id);fflush(out);
   }

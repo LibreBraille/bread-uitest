@@ -403,7 +403,10 @@ class Sim:
         self.set_mark()
         if name == 'menu-key':        # the context-menu key: Space+H on the NLS eReader, else Space+M
             name = 'space+dots125' if self.model() == 5 else 'space+dots134'
-        self.inject(key_seq(name))
+        if name.startswith('centre:'):  # to the notification centre (its system dialogs), as baker
+            self.inject(['to=com.humanware.app.notification'] + key_seq(name[7:]))   # would send it
+        else:
+            self.inject(key_seq(name))
 
     def model(self):
         """The device model the services and test app run as (EEPROM byte 7), or None."""
@@ -1190,6 +1193,23 @@ SCENARIOS = {
         ('press', 'space+dots23458'), ('event', 'key 0 1 63646'), ('stable', 'First action'),
         ('cmd', 'keys 0 0'), ('press', 'space+dots1235'), ('nokey', 1.5),
     ]),
+    # The notification centre's system dialogs (brt_system_dialog): each is shown (its log; the sim's
+    # centre gets no focus from baker, so it is not drawn or answered here) and closed by the app.
+    # 3.1 sends labels, 2.6 plain text. A question takes two answers or none, a title with its text.
+    'system': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        # FLUSH (1) first: earlier scenarios' toasts never go away in the sim (no focus), and the
+        # dialogs here would wait behind them, with the 2.6 centre answering no one meanwhile.
+        ('cmd', 'system 1 0 1 1 Settings saved'), ('notified', 'Settings saved'), ('cmd', 'systemclose'),
+        ('cmd', 'system 2 0 1 0 Delete the book?|delete|keep'), ('notified', 'Delete the book?'),
+        ('cmd', 'systemclose'),
+        ('cmd', 'system 2 0 1 0 Leave?|||Details|The download stops'), ('notified', 'Leave?'), ('cmd', 'systemclose'),
+        ('cmd', 'system 2 6 2 1 Battery low. Shut down?'), ('notified', 'Battery low. Shut down?'),
+        ('cmd', 'systemclose'),
+        ('reject', 'system 2 0 1 0 Which?|only one'), ('reject', 'system 1 0 1 0 Hello|a|b'),
+        ('reject', 'system 2 0 1 8 Bad flag'), ('reject', 'system 3 0 1 0 No such kind'), ('reject', 'systemclose 999'),
+        ('stable', 'First action'),
+    ]),
     'sdk-canback': dict(toggle_only=False, app='sdk', steps=[
         ('display', 'First action'),
         ('cmd', 'canback 0 1'),                                          # root now keeps its own Exit
@@ -1286,7 +1306,8 @@ SCENARIOS = {
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
     # (Exit leaves its field's edit, then the form); a wait screen fed by a thread; a document; the
     # file picker saving and opening a file; rows loaded on a thread; a folding row with a status
-    # row, opened on Enter and folded on keys; a toast; an error tone; hot keys; type-ahead.
+    # row, opened on Enter and folded on keys; a toast; an error tone; hot keys; type-ahead; a
+    # system question.
     # (Leaving the foreground needs a home app to go to, which the sim does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),                     # loaded on a thread (until then: loading)
@@ -1343,8 +1364,8 @@ SCENARIOS = {
         ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('press', 'next'), ('press', 'next'), ('display', 'sync'), ('press', 'enter'),
         ('logged', 'tasks: synced'), ('display', 'summary'),
-        ('press', 'menu-key'), ('press', 'prev'), ('display', 'remind'), ('press', 'enter'),
-        ('logged', 'tasks: reminded 2'),
+        ('press', 'menu-key'), ('press', 'prev'), ('press', 'prev'), ('display', 'remind'),
+        ('press', 'enter'), ('logged', 'tasks: reminded 2'),
         # Clear done with none done: the error tone (none on the NLS eReader) and a word.
         ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'),
         ('display', 'clear done'), ('press', 'enter'), ('logged', 'tasks: nothing to clear'),
@@ -1364,6 +1385,14 @@ SCENARIOS = {
         ('press', 'exit'), ('display', 'summary'),
         ('press', 'space+dots148'), ('logged', 'tasks: summary false'),
         ('type', 'ad'), ('display', 'add task'),
+        # A question from the notification centre three seconds later (it would be over whatever
+        # app is current then), closed by the app when unanswered. The sim's centre shows it in
+        # its log only: it gets no focus from baker here, so it is not drawn nor answered. It flushes
+        # the app's toasts still waiting: in the sim they never go away, and on 2.6 one coming back
+        # after a question leaves the centre deaf.
+        ('press', 'menu-key'), ('press', 'prev'), ('display', 'remind later'), ('press', 'enter'),
+        ('logged', 'tasks: reminder asked'), ('notified', '2 tasks left. Clear the done ones?'),
+        ('sleep', 15), ('logged', 'tasks: reminder closed'),
     ]),
     # bread_app_speak from any screen of the app in the foreground, and a surface's frame speech.
     'sdk-speak': dict(toggle_only=False, app='sdk', speaks=True, steps=[
@@ -1588,13 +1617,18 @@ def main():
         return run_parallel(fws, names)
     failed = 0
     for fw in fws:
-        sim = Sim(fw); sim.ensure_services()
+        start = time.time(); sim = Sim(fw); sim.ensure_services(); took = []
         # Scenarios that run as the same device model together: a model change restarts the
         # services (and, on 2.6, its notification centre's 30 s start-up).
         for name in sorted(names, key=lambda n: (scenario_model(fw, SCENARIOS[n]) or 0, SCENARIOS[n].get('keyboard') or 0)):
+            began = time.time()
             for desc, ok, detail in run_scenario(sim, name):
                 print(f'{"PASS" if ok else "FAIL"}  [{fw}] {name:7s} {desc[:40]:40s} {detail}', flush=True)
                 failed += not ok
+            took.append((time.time() - began, name))
+        if len(took) > 1:              # where the time went: the slowest scenarios
+            slowest = ', '.join(f'{name} {seconds:.0f}' for seconds, name in sorted(took, reverse=True)[:8])
+            print(f'TIME  [{fw}] {time.time() - start:.0f} s; slowest (s): {slowest}', flush=True)
     print(f'\n{failed} failure(s)')
     return 1 if failed else 0
 
