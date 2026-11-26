@@ -633,6 +633,8 @@ class Sim:
 #        ('said', text | [texts])     spoken since the last action: a phrase containing text (a list:
 #                                     phrases containing each, in that order)
 #        ('said_exactly', [texts])    exactly these phrases were spoken since the last action
+#        ('look', seconds)            after SECONDS, what the display shows and what was spoken since
+#                                     the last action, in the step's detail; never fails
 #        ('queued', text)             spoken since the last action after other speech, not interrupting it
 #        ('beeped', file)             the sound FILE (its name) or "beep N" played (a feedback sound)
 #        ('nosound', seconds)         no sound played since the last action, for this long
@@ -965,6 +967,44 @@ SCENARIOS = {
         ('cmd', 'use 0'), ('cmd', 'destroy 8'),
         ('reject', 'form 9 - Orphan|Save|Cancel'),
         ('press', 'enter'), ('event', 'activated 0 1'),
+    ]),
+    # A form worked live: each commit, flip and choice reported as it happens, focus reported,
+    # values and status rows changed from the app while it shows, and a widget added while it
+    # shows. The menu key is not reported on a form; keys it takes (brt_set_keys) are.
+    'form-live': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
+        ('cmd', 'text 60 0 Name|bob'), ('cmd', 'toggle 61 0 Wifi|On|Off'),
+        ('cmd', 'choice 62 0 Mode|Fast|Slow'), ('cmd', 'status 63 0 Ready'), ('cmd', 'show 8'),
+        ('display', 'Name ⣏⢃⢕⢃ ⣹'), ('type', 'al'), ('press', 'enter'),
+        ('activated', 60), ('text', (60, 'al')), ('display', 'Wifi: Off'), ('event', 'focused 8 61 1'),
+        ('press', 'enter'), ('activated', 61), ('state', (61, 1)), ('display', 'Wifi: On'),
+        ('press', 'next'), ('display', 'Mode: Fast'), ('event', 'focused 8 62 2'),
+        ('press', 'enter'), ('display', 'Fast'), ('press', 'next'), ('press', 'enter'),
+        ('activated', 62), ('choice', (62, 1)), ('display', 'Mode: Slow'),
+        ('press', 'menu-key'), ('noevent', 1.5),
+        ('cmd', 'keys 8 0 0xf817'), ('press', 'space+dots1235'), ('event', 'key 8 62 63511'),
+        ('cmd', 'setchoice 62 0'), ('display', 'Mode: Fast'),
+        ('press', 'next'), ('display', 'Ready'), ('event', 'focused 8 63 3'),
+        ('cmd', 'setstatus 63 0 Name taken'), ('display', 'Name taken'),
+        ('cmd', 'settext 60 carol'), ('cmd', 'set 61 0'),
+        ('cmd', 'text 64 0 Extra|x'),
+        ('press', 'next'), ('display', 'Extra ⣏x ⣹'),
+        ('press', 'next'), ('display', 'Save'),
+        ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'Wifi: Off'),
+        ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
+        ('reject', 'remove 1'), ('reject', 'label 1 Other'), ('reject', 'insert 0 5 Row'),
+        ('cmd', 'cursor 2'), ('display', 'Mode: Fast'),
+        # Controls that change shape: a fresh form takes the old one's place, shown before its
+        # widgets are added (so it does not open editing), with the cursor where it was.
+        ('cmd', 'form 9 0 Settings|Save|Cancel'), ('cmd', 'show 9'), ('cmd', 'use 9'),
+        ('cmd', 'text 70 0 Name|carol'), ('cmd', 'status 73 0 Name taken'),
+        ('cmd', 'choice 72 0 Mode|Fast|Slow'), ('cmd', 'cursor 1'),
+        ('display', 'Name taken'), ('cmd', 'destroy 8'),
+        ('press', 'next'), ('display', 'Mode: Fast'), ('event', 'focused 9 72 2'),
+        ('press', 'prev'), ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
+        ('press', 'exit'), ('event', 'answered 9 0 0'), ('display', 'First action'),
+        ('cmd', 'use 0'), ('cmd', 'destroy 9'),
     ]),
     # A device without a braille keyboard (EEPROM keyboard type 3, arrow keys): text fields are the
     # firmware's ArrowInputEditPrompt, so braille typing does not change them.
@@ -1307,6 +1347,31 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'close'), ('press', 'enter'), ('logged', 'demo: activated 5'),
         ('sleep', 1), ('pause', None), ('exited', None),
     ]),
+    # bread-ui's live form (LiveForm), in the tasks example's profile: each change applied as it
+    # is made; a refused name put back with the refusal on the form, which a fresh form shows, on
+    # the field in hand.
+    'rust-live-form': dict(toggle_only=False, speaks=True, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
+        ('display', 'add task'),
+        ('press', 'menu-key'), ('sleep', 1), ('display', 'add task'),   # the menu's, like the row it opened on
+        ('press', 'next'), ('display', 'clear done'), ('press', 'next'), ('display', 'sort'),
+        ('press', 'next'), ('display', 'settings'), ('press', 'next'), ('display', 'sync'),
+        ('press', 'next'), ('display', 'about'), ('press', 'next'), ('display', 'export'),
+        ('press', 'next'), ('display', 'import'), ('press', 'next'), ('display', 'remind'),
+        ('press', 'next'), ('display', 'remind later'), ('press', 'next'), ('display', 'profile'),
+        ('press', 'enter'), ('display', 'owner ⣏⢀⣹'),            # opens editing its line
+        ('type', 'nobody'), ('press', 'enter'), ('logged', 'profile Line'),
+        # Refused: the name put back, and a fresh form (the refusal line above the fields) on the
+        # field the reader moved on to; the refusal said after it.
+        ('display', 'sort by name: off'), ('look', 2), ('said', 'nobody is not a name'),
+        ('press', 'enter'), ('logged', 'profile Check'), ('display', 'sort by name: on'),
+        ('press', 'prev'), ('display', 'owner ⣏ ⣹'), ('press', 'prev'), ('display', 'nobody is not a name'),
+        ('press', 'next'), ('press', 'enter'), ('type', 'ann'), ('press', 'enter'), ('logged', 'profile Line'),
+        # Taken: the refusal line goes, so another fresh form, again on the next field.
+        ('display', 'sort by name: on'), ('look', 2),
+        ('press', 'prev'), ('display', 'owner ⣏ann ⣹'),
+        ('press', 'next'), ('press', 'next'), ('display', 'done'), ('press', 'enter'),
+        ('logged', 'profile done ann true'), ('display', 'add task'),
+    ]),
     # bread-ui's tasks example (Rust, github.com/LibreBraille/bread-ui, examples/tasks.rs): set
     # BREAD_UI_TASKS in local.conf to its build for the reader. Screens in the reader's own widgets:
     # a check box flipped; the menu key's actions (the row's, then the screen's); a rename in a value
@@ -1520,6 +1585,8 @@ def run_scenario(sim, name):
             sim.type_text(arg); ok, detail = True, ''
         elif kind == 'display':
             ok, got = sim.wait_display(arg); detail = f'got {got!r}'
+        elif kind == 'look':            # (seconds): what the display shows and what was said after them; never fails
+            time.sleep(arg); ok, detail = True, f'display {sim.display()!r} said {sim.spoken()!r}'
         elif kind == 'display_late':     # (text, seconds): for screens that need longer
             ok, got = sim.wait_display(arg[0], arg[1]); detail = f'got {got!r}'
         elif kind == 'stable':
