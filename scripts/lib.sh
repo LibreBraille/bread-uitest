@@ -3,7 +3,7 @@
 # Settings come from local.conf in the repository root (gitignored): plain
 # KEY=VALUE lines, no shell code, because uitest.py reads the same file.
 #   CELLSHOCK=/path/to/cellshock      checkout providing the runtime and bread-boot
-#   FIRMWARES="3.1.0 2.6.0"           firmware versions to test
+#   FIRMWARES="3.1.0 3.0.1 2.6.0"           firmware versions to test
 #   CHROOT_3_1_0=/path/to/chroot      per-version chroot (default work/chroot/VERSION)
 #   EEPROM=/path/to/eeprom.bin        device EEPROM image (optional; see README)
 #   TOOLCHAIN=/path/to/gcc-arm-...    Arm GCC (default work/toolchain/<host build>)
@@ -18,7 +18,7 @@ if [ -f "$BREAD_UITEST/local.conf" ]; then
     printf -v "$key" '%s' "$value"
   done < "$BREAD_UITEST/local.conf"
 fi
-: "${FIRMWARES:=3.1.0 2.6.0}"
+: "${FIRMWARES:=3.1.0 3.0.1 2.6.0}"
 : "${EEPROM:=}"
 case "$(uname -m)" in
   aarch64|arm64) TC_HOST=aarch64 ;;
