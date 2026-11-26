@@ -146,6 +146,9 @@ struct Harness {
         } else if (op == "remove") {
             size_t index; in >> index;
             rc = brt_remove_row(rt, target, index);
+        } else if (op == "move") {
+            size_t from, to; in >> from >> to;
+            rc = brt_move_row(rt, target, from, to);
         } else if (op == "status") {
             uint32_t id; unsigned flags; in >> id >> flags; std::string text; std::getline(in >> std::ws, text);
             rc = brt_add_status(rt, target, id, text.c_str(), flags);
