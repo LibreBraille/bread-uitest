@@ -1384,8 +1384,8 @@ SCENARIOS = {
         ('sleep', 1), ('pause', None), ('exited', None),
     ]),
     # bread-ui's live form (LiveForm), in the tasks example's profile: each change applied as it
-    # is made; a refused name put back with the refusal on the form, which a fresh form shows, on
-    # the field in hand.
+    # is made; a refused name put back with the refusal on the form, changed in place, the reader
+    # staying on its field.
     'rust-live-form': dict(toggle_only=False, speaks=True, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),
         ('press', 'menu-key'), ('sleep', 1), ('display', 'add task'),   # the menu's, like the row it opened on
@@ -1397,20 +1397,19 @@ SCENARIOS = {
         ('press', 'enter'), ('display', 'owner ⣏⢀⣹'),            # opens editing its line
         ('type', 'nobody'), ('press', 'enter'), ('logged', 'profile Line'),
         # Refused: the name put back and the refusal line put above the fields, the reader on the
-        # field it moved on to (0.3-5 changes the form in place; before, a fresh form takes its
-        # place there); the refusal said after it.
+        # field it moved on to; the refusal said after it.
         ('display', 'sort by name: off'), ('look', 2), ('said', 'nobody is not a name'),
         ('press', 'enter'), ('logged', 'profile Check'), ('display', 'sort by name: on'),
         ('press', 'prev'), ('display', 'owner ⣏ ⣹'), ('press', 'prev'), ('display', 'nobody is not a name'),
         ('press', 'next'), ('press', 'enter'), ('type', 'ann'), ('press', 'enter'), ('logged', 'profile Line'),
-        # Taken: the refusal line goes (before 0.3-5, another fresh form), again on the next field.
+        # Taken: the refusal line goes, the reader again on the next field.
         ('display', 'sort by name: on'), ('look', 2),
         ('press', 'prev'), ('display', 'owner ⣏ann ⣹'),
         ('press', 'next'), ('press', 'next'), ('display', 'done'), ('press', 'enter'),
         ('logged', 'profile done ann true'), ('display', 'add task'),
     ]),
-    # A live form's field actions on the menu key: needs runtime 0.3-5 or later (BREAD_SDK_LIBRARY
-    # until cellshock has it). The menu goes over the form, and the form follows what it did.
+    # A live form's field actions on the menu key. The menu goes over the form, and the form
+    # follows what it did.
     'rust-live-form-menu': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),
         ('press', 'menu-key'), ('sleep', 1), ('display', 'add task'),
