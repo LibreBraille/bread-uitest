@@ -6,6 +6,8 @@
  *   argv[4] service name       (default com.humanware.app.terminal)
  * env BREAD_TOGGLE_ONLY=1  -> only the toggle row (id 10); else rows 1,2 + toggle 10
  * env BREAD_POLL_SECONDS=N -> keep polling for N seconds (default 1)
+ * env BREAD_POLL_WAIT=1    -> wait until something happens (brt_poll_fds, with an inotify watch
+ *                             on the command file) instead of polling every 100 ms
  * env BREAD_CMD_FILE=path  -> live-update commands, one per line, appended while running
  *                             (default /tmp/bread-harness.cmd):
  *     label ROW TEXT             brt_set_label
@@ -41,6 +43,7 @@
  *     systemclose [ID]           brt_system_close; ID: the last made
  *     home                       brt_home
  *     quit                       leave the poll loop: brt_close, then exit
+ *     wakeups                    log "wakeups N in S s": the poll loop's turns since the last
  *     stress SECONDS             relabel row 0 every poll; every 10th, rebuild the rows with a
  *                                toggle, a text field and a choice; show messages and questions
  * Output lines the UI tests parse:
@@ -56,6 +59,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <sstream>
 #include <string>
@@ -63,6 +67,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/inotify.h>
+#include <poll.h>
+#include <fcntl.h>
 static uint32_t last_system = 0;   // the last system dialog made
 static double now_s() { struct timeval t; gettimeofday(&t, nullptr); return t.tv_sec + t.tv_usec / 1e6; }
 
@@ -78,6 +85,7 @@ struct Harness {
     std::vector<std::string> owned;            // label storage for brt_set_rows
     double stress_until = 0; unsigned stress_n = 0;
     bool quit = false;
+    unsigned long turns = 0; double turns_since = 0;
     uint32_t target = 0;                       // container the widget commands act on
     std::vector<std::vector<BrtRow>> menus; std::vector<std::vector<std::string>> menu_labels;
     static uint32_t parent_of(const std::string &word) { return word == "-" ? BRT_NO_PARENT : std::stoul(word); }
@@ -295,6 +303,10 @@ struct Harness {
             rc = brt_home(rt);
         } else if (op == "quit") {
             quit = true; rc = 0;
+        } else if (op == "wakeups") {
+            double now = now_s();
+            std::fprintf(stderr, "[harness] wakeups %lu in %.2f s\n", turns, now - turns_since);
+            turns = 0; turns_since = now; rc = 0;
         } else if (op == "stress") {
             double seconds = 0; in >> seconds; stress_until = now_s() + seconds; stress_n = 0; rc = 0;
         }
@@ -356,6 +368,8 @@ int main(int argc, char **argv) {
     const char *only    = std::getenv("BREAD_TOGGLE_ONLY");
     const char *secs    = std::getenv("BREAD_POLL_SECONDS");
     const char *cmdfile = std::getenv("BREAD_CMD_FILE");
+    const char *wait_env = std::getenv("BREAD_POLL_WAIT");
+    bool wait = wait_env && !std::strcmp(wait_env, "1");
     if (!cmdfile) cmdfile = "/tmp/bread-harness.cmd";
     int poll_seconds    = secs ? std::atoi(secs) : 1;
 
@@ -381,27 +395,47 @@ int main(int argc, char **argv) {
     if (cmds) { std::fclose(cmds); chmod(cmdfile, 0666); cmds = std::fopen(cmdfile, "r"); }   // the runner appends
     std::string partial;
 
-    std::fprintf(stderr, "[harness] polling for %d s (inject keys now) ...\n", poll_seconds);
-    for (int i = 0; i < poll_seconds * 10 && !h.quit; ++i) {
-        BrtEvent ev{}; int r = brt_poll_event(h.rt, 100, &ev);
-        if (r == 1 && ev.kind == BRT_EVENT_ACTIVATED) {
-            uint32_t row = ev.row;
-            std::fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u on container %u ***\n", now_s(), row, ev.container);
-            char value[256];
-            if (brt_text_value(h.rt, ev.container, row, value, sizeof value) >= 0)
-                std::fprintf(stderr, "[harness] @%.3f *** text %u = [%s] ***\n", now_s(), row, value);
-            int index = brt_choice_value(h.rt, ev.container, row);
-            if (index >= 0) std::fprintf(stderr, "[harness] @%.3f *** choice %u = %d ***\n", now_s(), row, index);
-        } else if (r == 1) {
-            const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
-                             : ev.kind == BRT_EVENT_ANSWERED ? "answered" : ev.kind == BRT_EVENT_FOCUSED ? "focused"
-                             : ev.kind == BRT_EVENT_MENU ? "menu" : ev.kind == BRT_EVENT_KEY ? "key" : ev.kind == BRT_EVENT_SYSTEM ? "system" : "unknown";
-            std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
-                         now_s(), kind, ev.container, ev.row, ev.value);
-            if (ev.container >= 100 && (ev.kind == BRT_EVENT_CLOSED || ev.kind == BRT_EVENT_ANSWERED) && brt_destroy_container(h.rt, ev.container) < 0)
-                std::fprintf(stderr, "[harness] destroy %u failed: %s\n", ev.container, brt_error());
+    int watch = wait ? inotify_init1(IN_NONBLOCK | IN_CLOEXEC) : -1;
+    if (watch >= 0 && inotify_add_watch(watch, cmdfile, IN_MODIFY) < 0) { close(watch); watch = -1; }
+    if (wait && watch < 0) std::fprintf(stderr, "[harness] inotify unavailable: waiting 100 ms at a time\n");
+    std::fprintf(stderr, "[harness] polling for %d s%s (inject keys now) ...\n", poll_seconds, wait ? ", waiting" : "");
+    double end = now_s() + poll_seconds; h.turns_since = now_s();
+    for (int i = 0; (wait ? now_s() < end : i < poll_seconds * 10) && !h.quit; ++i) {
+        BrtEvent ev{}; int r;
+        ++h.turns;
+        if (wait) {
+            /* Wait on the runtime's descriptors and the command file, then take everything. */
+            pollfd fds[4]; int due = -1;
+            int n = brt_poll_fds(h.rt, fds, 3, &due);
+            if (n < 0) { std::fprintf(stderr, "[harness] poll_fds err: %s\n", brt_error()); n = 0; due = 100; }
+            if (watch >= 0) fds[n++] = {watch, POLLIN, 0};
+            int left = static_cast<int>((end - now_s()) * 1000) + 1;
+            int timeout = due < 0 ? left : std::min(due, left);
+            if (h.stress_until || watch < 0) timeout = std::min(timeout, 100);
+            poll(fds, n, timeout);
+            if (watch >= 0) { char events[512]; while (read(watch, events, sizeof events) > 0) {} }
+            r = brt_poll_event(h.rt, 0, &ev);
+        } else r = brt_poll_event(h.rt, 100, &ev);
+        for (; r == 1; r = wait ? brt_poll_event(h.rt, 0, &ev) : 0) {
+            if (ev.kind == BRT_EVENT_ACTIVATED) {
+                uint32_t row = ev.row;
+                std::fprintf(stderr, "[harness] @%.3f *** brt_poll: activated row %u on container %u ***\n", now_s(), row, ev.container);
+                char value[256];
+                if (brt_text_value(h.rt, ev.container, row, value, sizeof value) >= 0)
+                    std::fprintf(stderr, "[harness] @%.3f *** text %u = [%s] ***\n", now_s(), row, value);
+                int index = brt_choice_value(h.rt, ev.container, row);
+                if (index >= 0) std::fprintf(stderr, "[harness] @%.3f *** choice %u = %d ***\n", now_s(), row, index);
+            } else {
+                const char *kind = ev.kind == BRT_EVENT_EXIT ? "exit" : ev.kind == BRT_EVENT_CLOSED ? "closed"
+                                 : ev.kind == BRT_EVENT_ANSWERED ? "answered" : ev.kind == BRT_EVENT_FOCUSED ? "focused"
+                                 : ev.kind == BRT_EVENT_MENU ? "menu" : ev.kind == BRT_EVENT_KEY ? "key" : ev.kind == BRT_EVENT_SYSTEM ? "system" : "unknown";
+                std::fprintf(stderr, "[harness] @%.3f *** event %s container %u row %u value %d ***\n",
+                             now_s(), kind, ev.container, ev.row, ev.value);
+                if (ev.container >= 100 && (ev.kind == BRT_EVENT_CLOSED || ev.kind == BRT_EVENT_ANSWERED) && brt_destroy_container(h.rt, ev.container) < 0)
+                    std::fprintf(stderr, "[harness] destroy %u failed: %s\n", ev.container, brt_error());
+            }
         }
-        else if (r < 0) std::fprintf(stderr, "[harness] poll err: %s\n", brt_error());
+        if (r < 0) std::fprintf(stderr, "[harness] poll err: %s\n", brt_error());
         if (cmds) {
             char buf[512]; clearerr(cmds);
             while (std::fgets(buf, sizeof buf, cmds)) {
@@ -416,6 +450,7 @@ int main(int argc, char **argv) {
         h.report_toggles();
     }
     if (cmds) std::fclose(cmds);
+    if (watch >= 0) close(watch);
     std::fprintf(stderr, "[harness] brt_close\n");
     brt_close(h.rt);
     std::fprintf(stderr, "[harness] DONE\n");
