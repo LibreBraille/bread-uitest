@@ -970,7 +970,8 @@ SCENARIOS = {
     ]),
     # A form worked live: each commit, flip and choice reported as it happens, focus reported,
     # values and status rows changed from the app while it shows, and a widget added while it
-    # shows. The menu key is not reported on a form; keys it takes (brt_set_keys) are.
+    # shows. The menu key is reported on a form (runtime 0.3-5), with no row on its confirm and
+    # cancel rows; keys it takes (brt_set_keys) are too.
     'form-live': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
@@ -982,7 +983,10 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Mode: Fast'), ('event', 'focused 8 62 2'),
         ('press', 'enter'), ('display', 'Fast'), ('press', 'next'), ('press', 'enter'),
         ('activated', 62), ('choice', (62, 1)), ('display', 'Mode: Slow'),
-        ('press', 'menu-key'), ('noevent', 1.5),
+        ('press', 'menu-key'), ('event', 'menu 8 62 2'),                   # runtime 0.3-5
+        ('press', 'next'), ('display', 'Ready'), ('press', 'next'), ('display', 'Save'),
+        ('press', 'menu-key'), ('event', 'menu 8 0 -1'),                   # its own rows: none
+        ('press', 'prev'), ('display', 'Ready'), ('press', 'prev'), ('display', 'Mode: Slow'),
         ('cmd', 'keys 8 0 0xf817'), ('press', 'space+dots1235'), ('event', 'key 8 62 63511'),
         ('cmd', 'setchoice 62 0'), ('display', 'Mode: Fast'),
         ('press', 'next'), ('display', 'Ready'), ('event', 'focused 8 63 3'),
@@ -1372,6 +1376,24 @@ SCENARIOS = {
         ('press', 'next'), ('press', 'next'), ('display', 'done'), ('press', 'enter'),
         ('logged', 'profile done ann true'), ('display', 'add task'),
     ]),
+    # A live form's field actions on the menu key: needs runtime 0.3-5 or later (BREAD_SDK_LIBRARY
+    # until cellshock has it). The menu goes over the form, and the form follows what it did.
+    'rust-live-form-menu': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
+        ('display', 'add task'),
+        ('press', 'menu-key'), ('sleep', 1), ('display', 'add task'),
+        ('press', 'next'), ('display', 'clear done'), ('press', 'next'), ('display', 'sort'),
+        ('press', 'next'), ('display', 'settings'), ('press', 'next'), ('display', 'sync'),
+        ('press', 'next'), ('display', 'about'), ('press', 'next'), ('display', 'export'),
+        ('press', 'next'), ('display', 'import'), ('press', 'next'), ('display', 'remind'),
+        ('press', 'next'), ('display', 'remind later'), ('press', 'next'), ('display', 'profile'),
+        ('press', 'enter'), ('display', 'owner ⣏⢀⣹'), ('type', 'ann'), ('press', 'enter'),
+        ('logged', 'profile Line'), ('display', 'sort by name: off'),
+        ('press', 'prev'), ('display', 'owner ⣏ann ⣹'),
+        ('press', 'menu-key'), ('display', 'clear owner'), ('press', 'enter'),
+        ('logged', 'profile owner cleared'), ('display', 'owner ⣏⢀⣹'),   # a fresh form, editing it
+        ('press', 'next'), ('press', 'menu-key'), ('nosound', 1), ('display', 'sort by name: off'),  # no actions
+        ('press', 'next'), ('display', 'done'), ('press', 'enter'), ('logged', 'profile done  false'),
+    ]),
     # bread-ui's tasks example (Rust, github.com/LibreBraille/bread-ui, examples/tasks.rs): set
     # BREAD_UI_TASKS in local.conf to its build for the reader. Screens in the reader's own widgets:
     # a check box flipped; the menu key's actions (the row's, then the screen's); a rename in a value
@@ -1437,7 +1459,7 @@ SCENARIOS = {
         ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('press', 'next'), ('press', 'next'), ('display', 'sync'), ('press', 'enter'),
         ('logged', 'tasks: synced'), ('display', 'summary'),
-        ('press', 'menu-key'), ('press', 'prev'), ('press', 'prev'), ('display', 'remind'),
+        ('press', 'menu-key'), ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'remind'),
         ('press', 'enter'), ('logged', 'tasks: reminded 2'),
         # Clear done with none done: the error tone (none on the NLS eReader) and a word.
         ('press', 'menu-key'), ('display', 'hide'), ('press', 'next'), ('press', 'next'),
@@ -1463,7 +1485,7 @@ SCENARIOS = {
         # its log only: it gets no focus from baker here, so it is not drawn nor answered. It flushes
         # the app's toasts still waiting: in the sim they never go away, and on 2.6 one coming back
         # after a question leaves the centre deaf.
-        ('press', 'menu-key'), ('press', 'prev'), ('display', 'remind later'), ('press', 'enter'),
+        ('press', 'menu-key'), ('press', 'prev'), ('press', 'prev'), ('display', 'remind later'), ('press', 'enter'),
         ('logged', 'tasks: reminder asked'), ('notified', '2 tasks left. Clear the done ones?'),
         ('sleep', 15), ('logged', 'tasks: reminder closed'),
     ]),
@@ -1553,7 +1575,8 @@ def run_scenario(sim, name):
         # An app built elsewhere (e.g. a Rust example): staged with this cellshock's runtime library.
         variable, sim.ready = sc['program']
         binary = Path(CONF.get(variable, ''))
-        library = Path(CONF.get('CELLSHOCK', '')) / 'dist/payload/libbread-app.so'
+        # BREAD_SDK_LIBRARY: a bread-sdk build's dist/libbread-app.so, to try a runtime change first.
+        library = Path(os.environ.get('BREAD_SDK_LIBRARY') or Path(CONF.get('CELLSHOCK', '')) / 'dist/payload/libbread-app.so')
         if not CONF.get(variable) or not binary.is_file():
             return [(f'set {variable} in local.conf to the built ARM binary', True, 'SKIPPED')]
         if not library.is_file():
