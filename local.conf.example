@@ -6,7 +6,7 @@ CELLSHOCK=/path/to/cellshock
 
 # Firmware versions to test, with optional per-version chroot locations
 # (default work/chroot/VERSION).
-FIRMWARES=3.1.0 2.6.0
+FIRMWARES=3.1.0 3.0.1 2.6.0
 #CHROOT_3_1_0=/path/to/chroot
 #CHROOT_2_6_0=/path/to/chroot
 

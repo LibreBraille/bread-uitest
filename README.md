@@ -10,7 +10,7 @@ This is not a full-system simulator: there is no emulated board, kernel or boot.
 the userland pieces the UI needs run, on the host kernel. That makes it quick to set
 up, but anything that depends on hardware or on the firmware's kernel is out of scope.
 
-Tested with firmware 3.1.0 (NLS eReader) and 2.6.0 (Braille Reader) on an aarch64
+Tested with firmware 3.1.0 and 3.0.1 (NLS eReader) and 2.6.0 (Braille Reader) on an aarch64
 Linux host. x86_64 hosts should work (the toolchain script handles both), but haven't
 been tried yet.
 
@@ -34,6 +34,7 @@ scripts/register-binfmt.sh                     # run ARM binaries with qemu-arm-
 scripts/dump-eeprom.sh root@DEVICE             # optional: work/eeprom.bin
 scripts/fetch-nls-speech.sh root@DEVICE        # optional: nls-speech's adapter, for its scenario
 scripts/setup-chroot.sh 3.1.0 /path/to/3.1.0/rootfs.ext2
+scripts/setup-chroot.sh 3.0.1 /path/to/3.0.1/rootfs.ext2
 scripts/setup-chroot.sh 2.6.0 /path/to/2.6.0/rootfs.ext2
 ```
 
@@ -73,7 +74,7 @@ scenarios. The whole suite takes about 9 minutes.
 | `menu` | the context-menu key on a list (the focused row reported, an action row or a widget, or none on an empty list), answered with an askChoice menu; not on dialogs, nor while editing a field |
 | `focus` | row focus events (moves, first-letter navigation, a container becoming current) and rows inserted or removed around the cursor, which stays on its row |
 | `status` | status rows: shown and spoken, nothing on Enter, announced updates spoken every time on a focused row, quiet ones silent |
-| `status-diff` | 3.1.0 only: `DiffPrompt` status rows speak and show only the words from the first change |
+| `status-diff` | 3.1.0 and 3.0.1 only: `DiffPrompt` status rows speak and show only the words from the first change |
 | `document` | the firmware's document reader over the whole text: paragraph moves (also the thumb keys), top and bottom of file and cursor top and bottom, Exit to the parent, text set only while hidden |
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `value` | the firmware's value dialog: opens editing (typing replaces the value), Enter or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back, numbers only |
@@ -97,8 +98,8 @@ scenarios. The whole suite takes about 9 minutes.
 | `sdk-surface-root` | a surface root as Braille Shell's: drawn, takes keys, keeps Exit, drawn again after a message over it, and a surface pushed over it |
 | `sdk-speak` | `bread_app_speak` from any screen and a surface's frame speech, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
-| `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
-| `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 only |
+| `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
+| `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 and 3.0.1 only |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
 | `poll-wait` | the harness waiting until something happens (runtime 0.3-5, `brt_poll_fds`): idle it hardly wakes; a key, a message's timeout and a question answered each wake it; stress between waits |
 | `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
@@ -251,7 +252,8 @@ replaces it.
   2.6 always runs as the Chameleon (see EEPROM). Also `audiostub`, a stand-in for
   `com.humanware.service.audioserver`: the UI's refresh path asks it `hasActiveOutput`
   and `isStreaming` and gives up drawing if nobody answers. It is also the speech log
-  (below). The script also copies the English message catalogs to `/tmp/localization`, where
+  (below). NLS eReader 3.0.1 has no audio server (nor a D-Bus policy for one) and its UI never
+  calls it, so there `audiostub` cannot take the name and nothing waits for it. The script also copies the English message catalogs to `/tmp/localization`, where
   the UI's gettext domain `br` is bound (on the device a boot service does this), so the
   toolkit's own messages are translated rather than said as ids such as `Mess_EndOfFile`.
 - **Braille output**: the firmware writes raw cells (one byte per cell, bit n = dot n+1)
@@ -328,7 +330,8 @@ only their label. Those steps are `gap` steps until nls-speech is fixed.
 
 Scenarios marked `speaks=True` run as an APH Chameleon 20 (model 1, also 20 cells), a
 model with stock speech. On 2.6.0 every scenario does: Braille Reader 2.6 never runs on an
-NLS eReader, so only 3.1.0 runs the others as the configured EEPROM's model. They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
+NLS eReader, so only 3.1.0 and 3.0.1 run the others as the configured EEPROM's model. 3.0.1 has
+no text-to-speech at all, so they skip there (`nls-speech` still runs: its adapter speaks). They use `work/eeprom-model1.bin`, a copy of the configured EEPROM
 with only byte 7 changed, kept under the ignored `work/` like the original. The services
 restart whenever the model, or the `audiostub` build, changes. Speech scenarios need a configured EEPROM; without
 one they are skipped. A scenario can also set `keyboard=N`, the EEPROM's keyboard type (byte 6:

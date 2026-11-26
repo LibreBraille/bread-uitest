@@ -37,7 +37,7 @@ def load_config():
     return conf
 
 CONF = load_config()
-FIRMWARES = CONF.get('FIRMWARES', '3.1.0 2.6.0').split()
+FIRMWARES = CONF.get('FIRMWARES', '3.1.0 3.0.1 2.6.0').split()
 FW = {v: Path(CONF.get(f"CHROOT_{v.replace('.', '_')}", WORK / 'chroot' / v)).resolve() for v in FIRMWARES}
 EEPROM = CONF.get('EEPROM', '')                     # optional; see README
 APP = 'com.humanware.app.terminal'
@@ -125,7 +125,7 @@ def scenario_model(fw, sc):
 # adapter into Bread apps, and the adapter sends what the UI says to the nls-audio worker's
 # socket, which audiostub stands in for. The adapter is an Openbread binary, fetched from a
 # device by scripts/fetch-nls-speech.sh into work/nls-speech/ (never committed).
-NLS_SPEECH_FIRMWARES = {'3.1.0'}                    # its Bread-Targets: eReader 3.0.1 and 3.1.0
+NLS_SPEECH_FIRMWARES = {'3.1.0', '3.0.1'}           # its Bread-Targets: eReader 3.0.1 and 3.1.0
 
 def nls_speech_adapter():
     found = sorted((HERE / 'work' / 'nls-speech').glob('adapter-*.so'))
@@ -223,6 +223,9 @@ class Sim:
         OUT.mkdir(parents=True, exist_ok=True)
         self.cap = OUT / f'capture-{fw}.bin'
         self.bd = decoder(fw)
+        # NLS eReader 3.0.1 has no audio server (nor a D-Bus policy for one): its UI is silent and
+        # never calls it, and the speech scenarios, which need text-to-speech, skip there.
+        self.audio = (self.root / 'etc/dbus-1/system.d/audioserver.conf').exists()
         self.log = self.root / HARNESS_LOG.lstrip('/')
         self.mark = 0
         self.eeprom = EEPROM
@@ -248,8 +251,8 @@ class Sim:
         self.ensure_services()
 
     def ensure_services(self, timeout=240):
-        need = {'com.humanware.service.baker', 'com.humanware.service.brailletranslator',
-                'com.humanware.service.audioserver'}
+        need = {'com.humanware.service.baker', 'com.humanware.service.brailletranslator'}
+        if self.audio: need.add('com.humanware.service.audioserver')
         # Which EEPROM image the running services read, and which audiostub build they run: a
         # change to either restarts them.
         marker = self.root / 'tmp/uitest-services'
@@ -812,7 +815,7 @@ SCENARIOS = {
     ]),
     # DiffPrompt (3.1 only): once the row's speech has played after it was shown, updates speak
     # and show only the words from the first change on; focusing the row again speaks it whole.
-    'status-diff': dict(toggle_only=False, speaks=True, firmwares={'3.1.0'}, steps=[
+    'status-diff': dict(toggle_only=False, speaks=True, firmwares={'3.1.0', '3.0.1'}, steps=[
         ('display', 'First action'),
         ('cmd', 'status 41 1 Copying 1 of 9'),
         ('press', 'next'), ('display', 'Second action'), ('press', 'next'), ('display', 'Test toggle: Off'),
@@ -1283,7 +1286,7 @@ SCENARIOS = {
     ]),
     # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
     # so does brt_speak. Cellshock's nls-speech package adds speech (the nls-speech scenario).
-    'silence': dict(toggle_only=False, firmwares={'3.1.0'}, steps=[
+    'silence': dict(toggle_only=False, firmwares={'3.1.0', '3.0.1'}, steps=[
         ('display', 'First action'),
         ('press', 'next'), ('display', 'Second action'), ('silent', 2),
         ('cmd', 'message 7 0 0 0 Saved settings'), ('cmd', 'show 7'), ('display', 'Saved settings'),
@@ -1641,6 +1644,8 @@ def run_scenario(sim, name):
     sc = SCENARIOS[name]
     if sc.get('speaks') and not EEPROM:
         return [('needs EEPROM (speech needs a device model with TTS)', True, 'SKIPPED')]
+    if sc.get('speaks') and not sim.audio:
+        return [('this firmware has no audio server, so no text-to-speech', True, 'SKIPPED')]
     if sc.get('firmwares') and sim.fw not in sc['firmwares']:
         return [(f"firmware {', '.join(sorted(sc['firmwares']))} only", True, 'SKIPPED')]
     sim.preload = ''
