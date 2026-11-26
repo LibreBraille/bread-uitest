@@ -703,7 +703,12 @@ SCENARIOS = {
         ('press', 'exit'), ('display', 'Name ⣏al ⣹'), ('noreport', 2),  # cancel restores
         ('cmd', 'settext 20 Carol'), ('display', 'Name ⣏Carol ⣹'),     # app-set value
         ('press', 'enter'), ('display', 'Name ⣏⣉⢁⢗⢕⢇ ⣹'),
-        ('reject', 'settext 20 Dave'),                       # refused while the user edits
+        # Set while it is edited (runtime 0.3-5): what is being edited, while nothing is typed;
+        # after typing, the committed value only, which Exit puts back.
+        ('cmd', 'settext 20 Dave'), ('display', 'Name ⣏⣙⢁⢧⢑ ⣹'),
+        ('press', 'exit'), ('display', 'Name ⣏Dave ⣹'),
+        ('press', 'enter'), ('type', 'zz'), ('display', 'Name ⣏zz⢀⣹'),
+        ('cmd', 'settext 20 Carol'), ('stable', 'Name ⣏zz⢀⣹'),
         ('press', 'exit'), ('display', 'Name ⣏Carol ⣹'),
         ('cmd', 'text 21 2 PIN|12'),                         # numbers only
         ('press', 'next'), ('display', 'PIN ⣏12 ⣹'),
@@ -949,7 +954,7 @@ SCENARIOS = {
     ]),
     # The firmware's form: the app's widgets, then its confirm and cancel rows; it opens editing
     # its first field, commits move on; confirm answers 1, cancel or Exit 0 (without undoing what
-    # was committed); widgets only.
+    # was committed); widgets only (which, from runtime 0.3-5, can be removed: form-reshape).
     'form': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
@@ -963,7 +968,7 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Save'), ('press', 'enter'),
         ('event', 'answered 8 0 1'), ('cmd', 'use 8'), ('noevent', 1.5),  # once
         ('cmd', 'show 8'), ('press', 'exit'), ('event', 'answered 8 0 0'),
-        ('reject', 'rows 1=Row'), ('reject', 'insert 0 5 Row'), ('reject', 'remove 0'),
+        ('reject', 'rows 1=Row'), ('reject', 'insert 0 5 Row'),
         ('cmd', 'use 0'), ('cmd', 'destroy 8'),
         ('reject', 'form 9 - Orphan|Save|Cancel'),
         ('press', 'enter'), ('event', 'activated 0 1'),
@@ -997,7 +1002,7 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Save'),
         ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'Wifi: Off'),
         ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
-        ('reject', 'remove 1'), ('reject', 'label 1 Other'), ('reject', 'insert 0 5 Row'),
+        ('reject', 'label 1 Other'), ('reject', 'insert 0 5 Row'),   # widgets only
         ('cmd', 'cursor 2'), ('display', 'Mode: Fast'),
         # Controls that change shape: a fresh form takes the old one's place, shown before its
         # widgets are added (so it does not open editing), with the cursor where it was.
@@ -1009,6 +1014,33 @@ SCENARIOS = {
         ('press', 'prev'), ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
         ('press', 'exit'), ('event', 'answered 9 0 0'), ('display', 'First action'),
         ('cmd', 'use 0'), ('cmd', 'destroy 9'),
+    ]),
+    # A form changed in place while it shows (runtime 0.3-5): a line set while it is edited, widgets
+    # removed and moved with the cursor kept on its field, the cursor put on the confirm and cancel
+    # rows, and the field being edited removed.
+    'form-reshape': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
+        ('cmd', 'text 60 0 Name|bob'), ('cmd', 'toggle 61 0 Wifi|On|Off'),
+        ('cmd', 'choice 62 0 Mode|Fast|Slow'), ('cmd', 'status 63 0 Ready'), ('cmd', 'show 8'),
+        ('display', 'Name ⣏⢃⢕⢃ ⣹'),
+        ('cmd', 'settext 60 carol'), ('display', 'Name ⣏⢉⢁⢗⢕⢇ ⣹'),        # selected whole
+        ('press', 'enter'), ('activated', 60), ('text', (60, 'carol')), ('display', 'Wifi: Off'),
+        ('press', 'next'), ('display', 'Mode: Fast'),
+        ('cmd', 'remove 1'), ('stable', 'Mode: Fast'),        # Name, Mode, Ready
+        ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
+        ('cmd', 'move 0 2'), ('stable', 'Name ⣏carol ⣹'),                                   # Mode, Ready, Name
+        ('press', 'prev'), ('display', 'Ready'), ('press', 'prev'), ('display', 'Mode: Fast'),
+        ('cmd', 'cursor 3'), ('display', 'Save'), ('cmd', 'cursor 4'), ('display', 'Cancel'),
+        ('reject', 'cursor 5'), ('reject', 'move 0 3'),
+        ('cmd', 'text 64 0 Extra|x'), ('cmd', 'move 3 0'),                  # Extra, Mode, Ready, Name
+        ('cmd', 'cursor 0'), ('display', 'Extra ⣏x ⣹'), ('press', 'next'), ('display', 'Mode: Fast'),
+        ('press', 'next'), ('press', 'next'), ('display', 'Name ⣏carol ⣹'),
+        ('press', 'enter'), ('type', 'zz'), ('display', 'Name ⣏zz⢀⣹'),
+        ('cmd', 'remove 3'), ('display', 'Ready'),
+        ('press', 'next'), ('display', 'Save'),
+        ('press', 'exit'), ('event', 'answered 8 0 0'), ('display', 'First action'),
+        ('cmd', 'use 0'), ('cmd', 'destroy 8'),
     ]),
     # A device without a braille keyboard (EEPROM keyboard type 3, arrow keys): text fields are the
     # firmware's ArrowInputEditPrompt, so braille typing does not change them.
@@ -1364,13 +1396,14 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'remind later'), ('press', 'next'), ('display', 'profile'),
         ('press', 'enter'), ('display', 'owner ⣏⢀⣹'),            # opens editing its line
         ('type', 'nobody'), ('press', 'enter'), ('logged', 'profile Line'),
-        # Refused: the name put back, and a fresh form (the refusal line above the fields) on the
-        # field the reader moved on to; the refusal said after it.
+        # Refused: the name put back and the refusal line put above the fields, the reader on the
+        # field it moved on to (0.3-5 changes the form in place; before, a fresh form takes its
+        # place there); the refusal said after it.
         ('display', 'sort by name: off'), ('look', 2), ('said', 'nobody is not a name'),
         ('press', 'enter'), ('logged', 'profile Check'), ('display', 'sort by name: on'),
         ('press', 'prev'), ('display', 'owner ⣏ ⣹'), ('press', 'prev'), ('display', 'nobody is not a name'),
         ('press', 'next'), ('press', 'enter'), ('type', 'ann'), ('press', 'enter'), ('logged', 'profile Line'),
-        # Taken: the refusal line goes, so another fresh form, again on the next field.
+        # Taken: the refusal line goes (before 0.3-5, another fresh form), again on the next field.
         ('display', 'sort by name: on'), ('look', 2),
         ('press', 'prev'), ('display', 'owner ⣏ann ⣹'),
         ('press', 'next'), ('press', 'next'), ('display', 'done'), ('press', 'enter'),
@@ -1390,7 +1423,7 @@ SCENARIOS = {
         ('logged', 'profile Line'), ('display', 'sort by name: off'),
         ('press', 'prev'), ('display', 'owner ⣏ann ⣹'),
         ('press', 'menu-key'), ('display', 'clear owner'), ('press', 'enter'),
-        ('logged', 'profile owner cleared'), ('display', 'owner ⣏⢀⣹'),   # a fresh form, editing it
+        ('logged', 'profile owner cleared'), ('display', 'owner ⣏⢀⣹'),   # cleared while it is edited
         ('press', 'next'), ('press', 'menu-key'), ('nosound', 1), ('display', 'sort by name: off'),  # no actions
         ('press', 'next'), ('display', 'done'), ('press', 'enter'), ('logged', 'profile done  false'),
     ]),
