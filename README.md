@@ -78,6 +78,7 @@ scenarios. The whole suite takes about 9 minutes.
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `value` | the firmware's value dialog: opens editing (typing replaces the value), Enter or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back, numbers only |
 | `form` | the firmware's form: the app's widgets then its confirm and cancel rows, opening on its first field, commits moving on, answers (once), widgets only |
+| `form-live` | a form worked live: each commit, flip and choice reported as made, focus reported, values and status rows set while it shows, a widget appended, keys it takes; no menu key, no row removal or relabelling; a fresh form taking its place on the same field |
 | `progress` | a progress row (the firmware's LoadingPrompt) in a list: its percentage and step update, it does not take Enter |
 | `editor` | the firmware's full-screen multi-line editor: opens editing, Enter inserts a line break, Exit reads the text and closes to the parent, text survives hide/show |
 | `text-arrows` | a device without a braille keyboard (keyboard type 3): text fields are the firmware's arrow-key input, so braille typing leaves them unchanged |

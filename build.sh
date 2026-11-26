@@ -17,7 +17,9 @@
 set -euo pipefail
 . "$(dirname "$0")/scripts/lib.sh"
 require_cellshock
-RUNTIME="$CELLSHOCK/runtime/bread-app-runtime/source"
+# The runtime under test: cellshock's snapshot, or BREAD_SDK_RUNTIME (a bread-sdk checkout's
+# runtime/source) to try a change there first.
+RUNTIME="${BREAD_SDK_RUNTIME:-$CELLSHOCK/runtime/bread-app-runtime/source}"
 [ -x "$TOOLCHAIN/bin/arm-none-linux-gnueabihf-g++" ] || die "no toolchain at $TOOLCHAIN (run scripts/fetch-toolchain.sh)"
 CC="$TOOLCHAIN/bin/arm-none-linux-gnueabihf-gcc"
 CXX="$TOOLCHAIN/bin/arm-none-linux-gnueabihf-g++"
