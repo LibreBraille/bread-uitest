@@ -188,6 +188,26 @@ for p in Path("/proc").iterdir():
 '''])
     return [int(x) for x in r.stdout.split()]
 
+def switches(fw, match):
+    """Voluntary context switches of the chroot's processes whose command line contains MATCH,
+    summed over their threads: how often they have slept and woken."""
+    r = run(['sudo', 'python3', '-c', f'''
+import os
+from pathlib import Path
+total = 0
+for p in Path("/proc").iterdir():
+    if not p.name.isdigit(): continue
+    try:
+        if os.readlink(p/"root") != {str(FW[fw])!r}: continue
+        if {match!r} not in (p/"cmdline").read_bytes().replace(b"\\0", b" ").decode(errors="replace"): continue
+        for t in (p/"task").iterdir():
+            for line in (t/"status").read_text().splitlines():
+                if line.startswith("voluntary_ctxt_switches:"): total += int(line.split()[1])
+    except OSError: continue
+print(total)
+'''])
+    return int(r.stdout.strip() or 0)
+
 def decoder(fw):
     os.environ['BRAILLE_TABLES'] = str(FW[fw] / 'usr/share/liblouis/tables')
     spec = importlib.util.spec_from_file_location(f'bd_{fw}', HERE / 'braille_decode.py')
@@ -209,6 +229,7 @@ class Sim:
         self.preload = ''          # LD_PRELOAD for the test app (e.g. nls-speech's adapter)
         self.app = 'runtime'       # which test app: 'runtime' (bread-harness) or 'sdk'
         self.surface_root = False  # sdk: the root is a surface (BREAD_SURFACE_ROOT), not a widget list
+        self.wait = False          # the harness waits until something happens (BREAD_POLL_WAIT)
         self.ready = 'polling for' # the test app's log line once it is in its loop
 
     # -- environment --
@@ -297,6 +318,7 @@ class Sim:
         self.cap.write_bytes(b''); self.cap.chmod(0o666)
         run(['sudo', 'rm', '-f', str(self.log)])
         env = ('BREAD_TOGGLE_ONLY=1 ' if toggle_only else '') + ('BREAD_SURFACE_ROOT=1 ' if self.surface_root else '')
+        env += 'BREAD_POLL_WAIT=1 ' if self.wait else ''
         env += f'BREAD_POLL_SECONDS={seconds}'
         if self.preload:            # as bread-app-run starts Bread apps
             env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1'
@@ -638,6 +660,10 @@ class Sim:
 #        ('queued', text)             spoken since the last action after other speech, not interrupting it
 #        ('beeped', file)             the sound FILE (its name) or "beep N" played (a feedback sound)
 #        ('nosound', seconds)         no sound played since the last action, for this long
+#        ('idle', (seconds, most))    over SECONDS, the app's threads woke at most MOST times a second
+#                                     (voluntary context switches)
+#        ('wakeups', (seconds, most)) over SECONDS idle, the harness's poll loop turned at most MOST
+#                                     times a second (scenarios with wait=True: BREAD_POLL_WAIT)
 #        ('feedback', file)           as beeped, but none on the NLS eReader (model 5), whose firmware
 #                                     plays no feedback sounds
 #        ('silent', seconds)          nothing spoken since the last action, for this long
@@ -1438,6 +1464,7 @@ SCENARIOS = {
     # (Leaving the foreground needs a home app to go to, which the sim does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),                     # loaded on a thread (until then: loading)
+        ('idle', (4, 5)),                            # bread-app's Loop sleeps until something happens
         ('press', 'next'), ('display', 'water plants: off'),
         ('press', 'enter'), ('display', 'water plants: on'), ('logged', 'tasks: water plants done true'),
         ('press', 'menu-key'), ('display', 'rename'), ('press', 'enter'), ('display', 'task ⣏⢺⢁⢞⢑⢗⢀⢏⢇⢁⢝⢞⢎ ⣹'),
@@ -1584,6 +1611,22 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'closed 81 0'), ('top', 0),             # popped
         ('cmd', 'toast 19 1 Copied'), ('notified', 'Copied'),   # flushes the app's earlier toasts
     ]),
+    # The harness waiting until something happens (runtime 0.3-5: brt_poll_fds, then polls with 0)
+    # instead of polling every 100 ms: idle it hardly turns; a key, a message's timeout and a
+    # question answered on the key thread each wake it; stress still runs between waits.
+    'poll-wait': dict(toggle_only=False, wait=True, steps=[
+        ('display', 'First action'),
+        ('wakeups', (4, 1)), ('idle', (4, 5)),
+        ('press', 'next'), ('display', 'Second action'), ('press', 'enter'), ('activated', 2),
+        ('cmd', 'message 8 0 1500 0 Done'), ('cmd', 'show 8'), ('display', 'Done'),
+        ('event', 'closed 8 1'), ('display', 'Second action'), ('cmd', 'destroy 8'),
+        ('cmd', 'question 20 0 0 Delete this book?|Delete|Keep'), ('cmd', 'show 20'),
+        ('display', 'Delete this book?'), ('press', 'next'), ('display', 'Delete'), ('press', 'enter'),
+        ('event', 'answered 20 0 1'), ('display', 'Second action'), ('cmd', 'destroy 20'),
+        ('stress', 10),
+        ('cmd', 'rows 1=After;2=Stress'), ('display', ['After', 'Stress']),
+        ('wakeups', (4, 2)), ('wakeups', (4, 2)), ('wakeups', (4, 2)), ('wakeups', (4, 1)),
+    ]),
     'stress': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('stress', 30),
@@ -1617,6 +1660,7 @@ def run_scenario(sim, name):
         run(['sudo', 'install', '-D', '-m', '755', str(library), f'{sim.root}{RUNTIME_LIBRARY}'])
         sim.app = 'program'
     sim.surface_root = sc.get('surface_root', False)
+    sim.wait = sc.get('wait', False)
     if sc.get('nls_speech'):
         adapter = nls_speech_adapter()
         if sim.fw not in NLS_SPEECH_FIRMWARES:
@@ -1720,6 +1764,18 @@ def run_scenario(sim, name):
             ok, seen = sim.wait_value(kind, *arg); detail = f'reported {seen}'
         elif kind == 'stress':
             ok, detail = sim.stress(arg)
+        elif kind == 'idle':             # (seconds, most per second): the app's threads while it is idle
+            seconds, most = arg
+            match = PROGRAM if sim.app == 'program' else '/usr/bin/bread-'
+            before = switches(sim.fw, match); time.sleep(seconds); woke = switches(sim.fw, match) - before
+            ok = woke / seconds <= most; detail = f'{woke} wake-ups in {seconds} s'
+        elif kind == 'wakeups':          # (seconds, most per second): the harness's loop while idle
+            seconds, most = arg
+            sim.command('wakeups'); time.sleep(seconds); sim.command('wakeups')
+            counts = re.findall(r'^\[harness\] wakeups (\d+) in ([\d.]+) s$', sim.log_text(), re.M)
+            n, took = (int(counts[-1][0]), float(counts[-1][1])) if counts else (None, 0)
+            ok = n is not None and took > 0 and n / took <= most
+            detail = f'{n} in {took:.1f} s' if n is not None else 'not logged'
         else:
             raise ValueError(kind)
         results.append((f'{kind} {arg}', ok, detail))
