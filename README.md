@@ -100,6 +100,7 @@ scenarios. The whole suite takes about 9 minutes.
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 only |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
+| `poll-wait` | the harness waiting until something happens (runtime 0.3-5, `brt_poll_fds`): idle it hardly wakes; a key, a message's timeout and a question answered each wake it; stress between waits |
 | `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
 
 ### Writing scenarios
