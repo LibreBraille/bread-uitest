@@ -1046,7 +1046,7 @@ SCENARIOS = {
     ]),
     # A form changed in place while it shows (runtime 0.3-5): a line set while it is edited, widgets
     # removed and moved with the cursor kept on its field, the cursor put on the confirm and cancel
-    # rows, and the field being edited removed.
+    # rows and kept there as widgets come and go, and the field being edited removed.
     'form-reshape': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
@@ -1068,6 +1068,13 @@ SCENARIOS = {
         ('press', 'enter'), ('type', 'zz'), ('display', 'Name ⣏zz⢀⣹'),
         ('cmd', 'remove 3'), ('display', 'Ready'),
         ('press', 'next'), ('display', 'Save'),
+        # On the confirm and cancel rows, the cursor stays there as widgets are removed and added.
+        ('cmd', 'remove 0'), ('stable', 'Save'), ('press', 'prev'), ('display', 'Ready'),   # Mode, Ready
+        ('press', 'next'), ('display', 'Save'),
+        ('cmd', 'toggle 65 0 Sound|On|Off'), ('stable', 'Save'), ('press', 'prev'), ('display', 'Sound: Off'),
+        ('press', 'next'), ('press', 'next'), ('display', 'Cancel'),
+        ('cmd', 'remove 0'), ('stable', 'Cancel'), ('press', 'prev'), ('display', 'Save'),  # Ready, Sound
+        ('press', 'prev'), ('display', 'Sound: Off'), ('press', 'next'),
         ('press', 'exit'), ('event', 'answered 8 0 0'), ('display', 'First action'),
         ('cmd', 'use 0'), ('cmd', 'destroy 8'),
     ]),
