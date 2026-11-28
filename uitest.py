@@ -732,7 +732,7 @@ SCENARIOS = {
         ('press', 'exit'), ('display', 'Name ⣏al ⣹'), ('noreport', 2),  # cancel restores
         ('cmd', 'settext 20 Carol'), ('display', 'Name ⣏Carol ⣹'),     # app-set value
         ('press', 'enter'), ('display', 'Name ⣏⣉⢁⢗⢕⢇ ⣹'),
-        # Set while it is edited (runtime 0.3-5): what is being edited, while nothing is typed;
+        # Set while it is edited (runtime 0.3-7): what is being edited, while nothing is typed;
         # after typing, the committed value only, which Exit puts back.
         ('cmd', 'settext 20 Dave'), ('display', 'Name ⣏⣙⢁⢧⢑ ⣹'),
         ('press', 'exit'), ('display', 'Name ⣏Dave ⣹'),
@@ -983,7 +983,7 @@ SCENARIOS = {
     ]),
     # The firmware's form: the app's widgets, then its confirm and cancel rows; it opens editing
     # its first field, commits move on; confirm answers 1, cancel or Exit 0 (without undoing what
-    # was committed); widgets only (which, from runtime 0.3-5, can be removed: form-reshape).
+    # was committed); widgets only (which, from runtime 0.3-7, can be removed: form-reshape).
     'form': dict(toggle_only=False, steps=[
         ('display', 'First action'),
         ('cmd', 'form 8 0 Settings|Save|Cancel'), ('cmd', 'use 8'),
@@ -1004,7 +1004,7 @@ SCENARIOS = {
     ]),
     # A form worked live: each commit, flip and choice reported as it happens, focus reported,
     # values and status rows changed from the app while it shows, and a widget added while it
-    # shows. The menu key is reported on a form (runtime 0.3-5), with no row on its confirm and
+    # shows. The menu key is reported on a form (runtime 0.3-7), with no row on its confirm and
     # cancel rows; keys it takes (brt_set_keys) are too.
     'form-live': dict(toggle_only=False, steps=[
         ('display', 'First action'),
@@ -1017,7 +1017,7 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Mode: Fast'), ('event', 'focused 8 62 2'),
         ('press', 'enter'), ('display', 'Fast'), ('press', 'next'), ('press', 'enter'),
         ('activated', 62), ('choice', (62, 1)), ('display', 'Mode: Slow'),
-        ('press', 'menu-key'), ('event', 'menu 8 62 2'),                   # runtime 0.3-5
+        ('press', 'menu-key'), ('event', 'menu 8 62 2'),                   # runtime 0.3-7
         ('press', 'next'), ('display', 'Ready'), ('press', 'next'), ('display', 'Save'),
         ('press', 'menu-key'), ('event', 'menu 8 0 -1'),                   # its own rows: none
         ('press', 'prev'), ('display', 'Ready'), ('press', 'prev'), ('display', 'Mode: Slow'),
@@ -1044,7 +1044,7 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'answered 9 0 0'), ('display', 'First action'),
         ('cmd', 'use 0'), ('cmd', 'destroy 9'),
     ]),
-    # A form changed in place while it shows (runtime 0.3-5): a line set while it is edited, widgets
+    # A form changed in place while it shows (runtime 0.3-7): a line set while it is edited, widgets
     # removed and moved with the cursor kept on its field, the cursor put on the confirm and cancel
     # rows and kept there as widgets come and go, and the field being edited removed.
     'form-reshape': dict(toggle_only=False, steps=[
@@ -1621,7 +1621,7 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'closed 81 0'), ('top', 0),             # popped
         ('cmd', 'toast 19 1 Copied'), ('notified', 'Copied'),   # flushes the app's earlier toasts
     ]),
-    # The harness waiting until something happens (runtime 0.3-5: brt_poll_fds, then polls with 0)
+    # The harness waiting until something happens (runtime 0.3-7: brt_poll_fds, then polls with 0)
     # instead of polling every 100 ms: idle it hardly turns; a key, a message's timeout and a
     # question answered on the key thread each wake it; stress still runs between waits.
     'poll-wait': dict(toggle_only=False, wait=True, steps=[
