@@ -69,7 +69,7 @@ scenarios. The whole suite takes about 9 minutes.
 | `toggle` | toggle row: activation flips state, label follows, activation reported |
 | `rows` | navigation between action rows and a toggle; activating each |
 | `live` | updates to a visible screen: relabel focused / other row, app-set toggle, toggle added at runtime, full row rebuild |
-| `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, set while editing (runtime 0.3-5), numbers-only rejection |
+| `text` | text field: edit, type, commit (value reported), cancel restores, app-set value, set while editing (runtime 0.3-7), numbers-only rejection |
 | `choice` | choice row: the firmware's selection list, choosing (index reported), closing unchanged, app-set selection, cursor moves, a row rebuild while its list is open |
 | `menu` | the context-menu key on a list (the focused row reported, an action row or a widget, or none on an empty list), answered with an askChoice menu; not on dialogs, nor while editing a field |
 | `focus` | row focus events (moves, first-letter navigation, a container becoming current) and rows inserted or removed around the cursor, which stays on its row |
@@ -79,8 +79,8 @@ scenarios. The whole suite takes about 9 minutes.
 | `document-speech` | a document as a model with text-to-speech: the paragraph spoken when shown and after each paragraph move (once), word moves, the editor's translated end-of-text message |
 | `value` | the firmware's value dialog: opens editing (typing replaces the value), Enter or the confirm row answers 1, Exit or the cancel row 0 and puts the confirmed value back, numbers only |
 | `form` | the firmware's form: the app's widgets then its confirm and cancel rows, opening on its first field, commits moving on, answers (once), widgets only |
-| `form-live` | a form worked live: each commit, flip and choice reported as made, focus reported, values and status rows set while it shows, a widget appended, keys it takes, the menu key (runtime 0.3-5); no action rows or relabelling; a fresh form taking its place on the same field |
-| `form-reshape` | a form changed in place (runtime 0.3-5): a line set while it is edited, widgets removed and moved with the cursor kept, the cursor on its confirm and cancel rows, the field being edited removed |
+| `form-live` | a form worked live: each commit, flip and choice reported as made, focus reported, values and status rows set while it shows, a widget appended, keys it takes, the menu key (runtime 0.3-7); no action rows or relabelling; a fresh form taking its place on the same field |
+| `form-reshape` | a form changed in place (runtime 0.3-7): a line set while it is edited, widgets removed and moved with the cursor kept, the cursor on its confirm and cancel rows, the field being edited removed |
 | `progress` | a progress row (the firmware's LoadingPrompt) in a list: its percentage and step update, it does not take Enter |
 | `editor` | the firmware's full-screen multi-line editor: opens editing, Enter inserts a line break, Exit reads the text and closes to the parent, text survives hide/show |
 | `text-arrows` | a device without a braille keyboard (keyboard type 3): text fields are the firmware's arrow-key input, so braille typing leaves them unchanged |
@@ -101,7 +101,7 @@ scenarios. The whole suite takes about 9 minutes.
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 and 3.0.1 only |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
-| `poll-wait` | the harness waiting until something happens (runtime 0.3-5, `brt_poll_fds`): idle it hardly wakes; a key, a message's timeout and a question answered each wake it; stress between waits |
+| `poll-wait` | the harness waiting until something happens (runtime 0.3-7, `brt_poll_fds`): idle it hardly wakes; a key, a message's timeout and a question answered each wake it; stress between waits |
 | `stress` | 30 s of continuous relabels and rebuilds (actions, toggle, text field, choice) with messages and questions pushed over them, under constant key injection |
 
 ### Writing scenarios
