@@ -39,14 +39,19 @@ echo "== bread-harness"
 # 32-bit dbus-arch-deps.h first on the path. translation.c loads libdbus at run time.
 DBUS_INC=$(pkg-config --cflags-only-I dbus-1 2>/dev/null | tr ' ' '\n' | grep -m1 'dbus-1.0$' || echo -I/usr/include/dbus-1.0)
 echo "== bread-sdk-harness"
-for f in app view translation; do
+# The SDK's C sources: picker.c and device.c from bread-app-runtime 0.4-2 and 0.4-3, where the
+# runtime has them.
+SDK_OBJECTS=()
+for f in app view translation picker device; do
+  [ -f "$RUNTIME/$f.c" ] || continue
   "$CC" "${ARCH[@]}" -O1 -g -std=gnu11 -fPIC -I"$RUNTIME" -I"$BREAD_UITEST/src/include" "$DBUS_INC" \
     -c "$RUNTIME/$f.c" -o "$OUT/sdk-$f.o"
+  SDK_OBJECTS+=("$OUT/sdk-$f.o")
 done
 "$CC" "${ARCH[@]}" -O1 -g -std=gnu11 -I"$RUNTIME" -c "$BREAD_UITEST/src/sdk-harness.c" -o "$OUT/sdk-harness.o"
 "$CXX" "${ARCH[@]}" -O1 -g -std=c++17 -fPIC -Wno-psabi -I"$RUNTIME" \
-  "$RUNTIME/native_runtime.cpp" "$RUNTIME/native_keys.cpp" "$OUT"/sdk-app.o "$OUT"/sdk-view.o \
-  "$OUT"/sdk-translation.o "$OUT/sdk-harness.o" -ldl -lpthread -o "$OUT/bread-sdk-harness"
+  "$RUNTIME/native_runtime.cpp" "$RUNTIME/native_keys.cpp" "${SDK_OBJECTS[@]}" \
+  "$OUT/sdk-harness.o" -ldl -lpthread -o "$OUT/bread-sdk-harness"
 # CXXABI_1.3.9 is below the regex's range on purpose: libstdc++ 6.0.24 provides it.
 BAD=$(for b in bread-harness bread-sdk-harness; do "$READELF" --dyn-syms -W "$OUT/$b"; done \
   | grep -oE 'GLIBCXX_3\.4\.(2[5-9]|[3-9][0-9])|GLIBC_2\.(2[7-9]|[3-9][0-9])|CXXABI_1\.3\.(1[0-9])' \
