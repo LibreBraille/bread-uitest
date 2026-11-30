@@ -1468,8 +1468,8 @@ SCENARIOS = {
     # dialog (the old name selected, so typing replaces it) relabelling the row in place; a delete
     # confirmed in a question; a new task getting the row in hand; a menu with a submenu; a form
     # (Exit leaves its field's edit, then the form); a wait screen fed by a thread; a document; the
-    # file picker saving and opening a file; rows loaded on a thread; a folding row with a status
-    # row, opened on Enter and folded on keys; a toast; an error tone; hot keys; type-ahead; a
+    # runtime's file picker saving, opening and overwriting a file; rows loaded on a thread; a
+    # folding row with a status row, opened on Enter and folded on keys; a toast; an error tone; hot keys; type-ahead; a
     # system question.
     # (Leaving the foreground needs a home app to go to, which the sim does not run.)
     'rust-tasks': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
@@ -1498,29 +1498,34 @@ SCENARIOS = {
         ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
         ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'about'), ('press', 'enter'),
         ('display', '⣞asks is a sample'), ('press', 'exit'), ('display', 'bread: off'),
-        # The file picker (bread-ui's, from lists): export saves in internal memory (bread-ns.sh's
-        # private /mnt/user) under the name row's name, with .txt added.
-        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        # The file picker (the runtime's: the stock editors' own screens). Export opens Save As in
+        # the documents folder, editing the name (shown as typed cells); Enter saves, .txt added.
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), 
         ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'export'),
-        ('press', 'enter'), ('display', 'filename ⣏tasks ⣹'),
-        ('press', 'enter'), ('press', 'enter'),
-        ('logged', 'tasks: exported /mnt/user/userdata/tasks.txt'), ('display', 'bread: off'),
-        # Import opens a .txt: first-letter navigation finds it. Exit goes up to the storages.
-        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
-        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
-        ('display', 'import'), ('press', 'enter'), ('display', 'tasks.txt'),
-        ('press', 'exit'), ('display', 'internal memory'), ('kept', 0), ('press', 'enter'), ('display', 'tasks.txt'),
+        ('press', 'enter'), ('display', 'filename ⣏⢞⢁⢎⢅⢎ ⣹'),
+        ('press', 'enter'), ('logged', 'tasks: exported /mnt/user/userdata/documents/tasks.txt'), ('display', 'bread: off'),
+        # Import opens where export was left, on the name it chose. The browser has the stock menu;
+        # Exit goes up a level, to the storage list.
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), 
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'import'),
+        ('press', 'enter'), ('display', 'tasks.txt'), ('press', 'next'), ('display', 'go to parent'), ('press', 'prev'),
+        ('press', 'menu-key'), ('display', 'info'), ('press', 'exit'), ('display', 'tasks.txt'),
+        ('press', 'exit'), ('display', '⣿documents'), ('press', 'exit'), ('display', 'storage'),
+        ('press', 'enter'), ('display', '⣿documents'), ('press', 'enter'), ('display', 'tasks.txt'),
         ('press', 'enter'), ('logged', 'tasks: imported 1'), ('display', 'bread: off'),
-        # Export again: a new folder from the picker's menu (its row says folder, by message id,
-        # and is in hand), then the existing file's row takes its name and asks before overwriting.
-        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'),
+        # Export again: typing replaces the name, which opens selected, and the name typed is kept
+        # when the thumb keys leave the field (bread-app-runtime 0.4-4). Then the existing file asks
+        # before overwriting.
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), 
         ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'export'),
-        ('press', 'enter'), ('display', 'filename ⣏tasks ⣹'),
-        ('press', 'menu-key'), ('display', 'new folder'), ('press', 'enter'), ('type', 'notes'),
-        ('press', 'enter'), ('display', 'notes, folder'),
-        ('press', 'next'), ('display', 'tasks.txt'), ('press', 'enter'), ('display', 'do you want to'),
+        ('press', 'enter'), ('display', 'filename ⣏⢞⢁⢎⢅⢎ ⣹'), ('type', 'b'),
+        ('press', 'thumb-next'), ('display', 'save'), ('press', 'enter'),
+        ('logged', 'tasks: exported /mnt/user/userdata/documents/b.txt'), ('display', 'bread: off'),
+        ('press', 'menu-key'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), 
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'export'),
+        ('press', 'enter'), ('press', 'enter'), ('display', 'do you want to'),
         ('press', 'next'), ('display', 'yes'), ('press', 'enter'),
-        ('logged', 'tasks: exported /mnt/user/userdata/tasks.txt'), ('display', 'bread: off'),
+        ('logged', 'tasks: exported /mnt/user/userdata/documents/tasks.txt'), ('display', 'bread: off'),
         # A folding summary row: Enter+O opens it to a status row; the menu key offers hide first.
         # The sync runs on a thread, its progress sent back to the wait screen and a progress row.
         ('type', 's'), ('display', 'summary'), ('press', 'space+dots1358'), ('logged', 'tasks: summary true'),
