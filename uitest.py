@@ -1031,7 +1031,7 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Save'),
         ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'Wifi: Off'),
         ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
-        ('reject', 'label 1 Other'), ('reject', 'insert 99 5 Row'),   # widgets and action rows (0.4-6), within it
+        ('reject', 'label 1 Other'), ('reject', 'insert 99 5 Row'),   # widgets and action rows (0.4-5), within it
         ('cmd', 'cursor 2'), ('display', 'Mode: Fast'),
         # Controls that change shape: a fresh form takes the old one's place, shown before its
         # widgets are added (so it does not open editing), with the cursor where it was.
@@ -1078,7 +1078,7 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'answered 8 0 0'), ('display', 'First action'),
         ('cmd', 'use 0'), ('cmd', 'destroy 8'),
     ]),
-    # Action rows in a form (runtime 0.4-6): Enter reports the row and the form stays open, its
+    # Action rows in a form (runtime 0.4-5): Enter reports the row and the form stays open, its
     # fields as the user left them, so an app can open something over it (an editor for notes) and
     # come back. The row is relabelled in place, and the form answers with the values kept.
     'form-action': dict(toggle_only=False, steps=[
@@ -1480,7 +1480,7 @@ SCENARIOS = {
         ('press', 'menu-key'), ('display', 'clear owner'), ('press', 'enter'),
         ('logged', 'profile owner cleared'), ('display', 'owner ⣏⢀⣹'),   # cleared while it is edited
         ('press', 'next'), ('press', 'menu-key'), ('nosound', 1), ('display', 'sort by name: off'),  # no actions
-        # An action row (bread-app-runtime 0.4-6): Enter opens the full-screen editor over the
+        # An action row (bread-app-runtime 0.4-5): Enter opens the full-screen editor over the
         # form, which stays; Exit there comes back to the form, the row relabelled in place.
         ('press', 'next'), ('display', 'about'), ('press', 'enter'), ('logged', 'profile Pressed'),
         ('display', 'about ⣏⢀⣹'), ('type', 'hi'), ('display', 'about ⣏hi⢀⣹'), ('press', 'exit'),
