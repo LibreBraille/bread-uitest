@@ -99,6 +99,8 @@ scenarios. The whole suite takes about 9 minutes.
 | `sdk-speak` | `bread_app_speak` from any screen and a surface's frame speech, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
 | `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
+| `firmware-settings` | the firmware's own Settings app (see Firmware apps) as a model with text-to-speech: each row said as it is reached, the Speech page; 3.1.0 only |
+| `firmware-nls-speech` | the firmware's Settings app on the NLS eReader with nls-speech's adapter: its rows said; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 and 3.0.1 only |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
 | `poll-wait` | the harness waiting until something happens (runtime 0.3-7, `brt_poll_fds`): idle it hardly wakes; a key, a message's timeout and a question answered each wake it; stress between waits |
@@ -106,7 +108,10 @@ scenarios. The whole suite takes about 9 minutes.
 
 ### Writing scenarios
 
-Scenarios are lists of steps in `uitest.py`:
+Scenarios are lists of steps in `uitest.py`. A scenario with `firmware_app='SystemSettings'`
+(and optionally `setup`, a shell command run in its namespace first) starts that firmware app
+instead of a test app, and its keys go to it (see Firmware apps); the steps that read the
+display and the speech work the same.
 
 | Step | Meaning |
 |---|---|
@@ -304,6 +309,11 @@ phrase the UI sends it to `/tmp/audiostub.log` as `[TTS] member: "text"`:
   with fallback text, stream), and the stand-in logs the text of each.
 - `playFile` sounds are logged with their fallback text.
 - Engine tags such as `\pau=300\` are removed.
+- Before a call's `[TTS]` lines, and for the other audio calls (`stopQueue`, `queueIsEmpty`,
+  `switchVoice`, ...), a `[CALL] member prio=P flush=F` line gives its priority and interrupt
+  flag; a capture datagram gets `[CALL] capture kind=K flags=F`.
+- `createTtsBufferConnection`, `createPcmBufferConnection` and `createConnection` are answered
+  with the name they were given (no shared memory is created; see Firmware apps).
 
 **The device model decides whether stock firmware speaks.** On both firmwares
 `Capabilities::hasTTSAvailable()` is "model is not 5". The NLS eReader (model 5) is the one
@@ -364,6 +374,64 @@ The model also decides whether the UI speaks (see Speech below).
   service crashes, which the UI doesn't need.
 - **Never a zeroed one**: it parses as "Unknown Model", which has no braille display, so
   nothing is ever drawn.
+
+## Firmware apps
+
+The firmware's own apps (`SystemSettings`, `appmenu`, `filemanager`, `bookreader`, ...) run
+here too, for comparing what the firmware says with what a speech package says. A **walk**
+(`WALKS` in `uitest.py`) names an app and a list of steps (key names, `('type', text)`,
+`('sleep', s)`), and optionally a `setup` shell command run first in the app's namespace (each
+namespace has its own empty `/mnt/user`, so files the app should see are made there):
+
+```sh
+./uitest.py --fw 3.1.0 --record settings-speech --model 1       # the firmware's own speech
+./uitest.py --fw 3.1.0,3.0.1 --record filemanager-edit --nls-speech   # with nls-speech's adapter
+```
+
+`--record` prints and writes a transcript to `work/out/walk-WALK-FW-VARIANT.txt`. For the start
+and each step it gives the display once the UI has settled, then every audio call in order:
+
+```
+3 space+dots1345: display 'new folder ⣏⢀⣹'
+  call playMixed prio=3 flush=1
+  say  playMixed 'new folder'
+```
+
+`call` lines carry the call's priority and interrupt flag (`flush=0` is queued after what is
+being said), or, for nls-speech, the capture datagram's kind and flags. Without `--model`, a
+walk runs as the configured EEPROM's model (2.6.0: the Chameleon). Model 1 speaks with the
+firmware's own text-to-speech; model 5 is the NLS eReader, which is silent unless
+`--nls-speech` preloads the adapter (from `scripts/fetch-nls-speech.sh`).
+
+How an app is run (`Sim.start_firmware_app`):
+
+- It starts in the foreground, without `DAEMONIZE_APPS` (an app takes it as set whatever its
+  value): `bread-ns.sh` keeps the braille capture's reader only while its command runs, and an
+  app that forked away from it dies writing to the display. With `--nls-speech` it gets the
+  adapter in `LD_PRELOAD` and the capture variables, as nls-audio's S62apps wrapper sets them.
+- Once it registers with baker (`Registered app NAME from :1.N` in baker's log), baker gives it
+  the focus (`requestFocusChange` on `/activity_mngr`, with its app id), so that it draws and
+  speaks as on the device. Keys go straight to its bus name (`to=:1.N`).
+- Registering the main menu makes baker start the terminal, the book reader and NFB NewsLine in
+  the background; the main menu's id is the one whose focus change reaches it. The firmware's
+  terminal takes `com.humanware.app.terminal`, the test apps' name, so after a walk every
+  firmware app in the chroot is stopped. baker restarts an app that leaves without closing, so
+  they are killed until they stay gone.
+
+What runs:
+
+| App | 3.1.0 | 3.0.1 | 2.6.0 |
+|---|---|---|---|
+| `SystemSettings`, `appmenu`, `filemanager` | yes | yes | yes |
+| `bookreader` as a speaking model | no | (no speech) | no |
+| `bookreader` as the NLS eReader | yes | yes | n/a |
+
+A speaking firmware's book reader sets up read-aloud when it starts: it asks the audio server
+for a TTS buffer connection and maps the shared memory the server creates for it (a Boost
+interprocess segment). `audiostub` answers with a name but creates no segment, so the book
+reader crashes in `TextPlaybackManager::initialize`. As the NLS eReader (no text-to-speech) it
+does not, so its document speech with nls-speech can be recorded; the `document-speech`
+scenario has the firmware's own speech for a document.
 
 ## Firmware message ids
 

@@ -50,6 +50,10 @@ RUNTIME_LIBRARY = '/opt/lib/bread-app-runtime/libbread-app.so'
 INJECT_FIFO = '/tmp/inject.fifo'                    # inside the chroot: injectseq --serve
 INJECT_ACK = '/tmp/inject.ack'
 NOTIFICATION_LOG = '/tmp/notificationCenter.log'      # inside the chroot (services.sh)
+# The firmware's own apps (in /usr/bin) that a walk may start, or baker may start in the background.
+FIRMWARE_APPS = ('appmenu', 'SystemSettings', 'terminal', 'bookreader', 'filemanager', 'nfbNewsLine', 'clock',
+                 'calculator', 'Keypad', 'nlsbard', 'daisy_online', 'bookshare', 'eole', 'WifiManager',
+                 'BluetoothManager', 'downloadManager', 'UpdateMngr')
 SPEECH_LOG = '/tmp/audiostub.log'                    # inside the chroot: audiostub's [TTS] lines             # inside the chroot
 
 # ---- key encoding (captured from a real 3.1.0 device with dbus-monitor) -----
@@ -234,6 +238,8 @@ class Sim:
         self.surface_root = False  # sdk: the root is a surface (BREAD_SURFACE_ROOT), not a widget list
         self.wait = False          # the harness waits until something happens (BREAD_POLL_WAIT)
         self.ready = 'polling for' # the test app's log line once it is in its loop
+        self.key_dest = None       # a firmware app's unique bus name: keys go to it, not the test app
+        self.firmware_app = None   # the firmware app running (start_firmware_app), its binary
 
     # -- environment --
     def ns(self, command):
@@ -346,6 +352,108 @@ class Sim:
     def stop_harness(self):
         for pid in harness_pids(self.fw):
             run(['sudo', 'kill', '-9', str(pid)])
+        if self.firmware_app:
+            self.stop_firmware_app()
+
+    # -- the firmware's own apps --
+    def baker(self, method, *args):
+        """Call baker's activity manager (hwcommon.activityMngr) and return dbus-send's output."""
+        return chroot(self.fw, '/usr/bin/dbus-send', '--system', '--print-reply',
+                      '--dest=com.humanware.service.baker', '/activity_mngr',
+                      f'hwcommon.activityMngr.{method}', *args).stdout
+
+    def registered_apps(self):
+        """The app ids registered with baker (an app registers once its UI is up); one shell in
+        the chroot asks for each id."""
+        script = ('for i in $(seq 0 47); do dbus-send --system --print-reply '
+                  '--dest=com.humanware.service.baker /activity_mngr hwcommon.activityMngr.isRegistered '
+                  'int32:$i 2>/dev/null | grep -q true && echo $i; done')
+        r = chroot(self.fw, '/bin/sh', '-c', script)
+        return {int(x) for x in r.stdout.split()}
+
+    def start_firmware_app(self, binary, setup='', timeout=240):
+        """Start one of the firmware's apps (BINARY in /usr/bin) as S62apps would, wait until it
+        registers with baker, and give it the focus through baker (requestFocusChange), so that
+        it draws and speaks as on the device. Keys then go to its bus name. SETUP is a shell
+        command run first in the app's namespace (e.g. files for it in /mnt/user, which each
+        namespace has its own of). The NLS speech adapter (self.preload) is preloaded the way
+        nls-audio's S62apps wrapper does."""
+        self.stop_harness()
+        self.stop_firmware_app()
+        self.cap.write_bytes(b''); self.cap.chmod(0o666)
+        baker_log = self.root / 'tmp/baker.log'
+        mark = len(read(baker_log))
+        before = self.registered_apps()
+        # In the foreground: without DAEMONIZE_APPS (which S62apps sets, and which an app takes as set
+        # whatever its value). bread-ns.sh keeps the braille capture's reader only while its command
+        # runs, and an app that forked away from it dies writing to the display with no reader.
+        env = 'unset DAEMONIZE_APPS;'
+        if self.preload:
+            env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1 NLS_AUDIO_CAPTURE_SOCKET=/run/nls-audio/capture.sock'
+        self.ns(f'{setup + "; " if setup else ""}{env} exec /usr/bin/{binary} > /tmp/fwapp-{binary}.log 2>&1')
+        self.firmware_app = binary
+        end = time.time() + timeout; unique = None
+        while time.time() < end and not unique:
+            m = re.findall(r'Registered app (.+?) from (:\d+\.\d+)', read(baker_log)[mark:])
+            unique = m[0][1] if m else None
+            if not unique: time.sleep(0.5)
+        if not unique:
+            raise RuntimeError(f'{self.fw}: {binary} did not register with baker')
+        # Its id: the new registration, or, when registering it made baker start others in the
+        # background (the main menu starts the terminal and the book reader), the one whose focus
+        # change baker sends to this app (its log: "onResume (:1.N)").
+        new = sorted(self.registered_apps() - before)
+        self.app_id = None
+        for candidate in new:
+            mark = len(read(baker_log))
+            self.baker('requestFocusChange', f'int32:{candidate}')
+            if len(new) == 1 or f'onResume ({unique})' in read(baker_log)[mark:]:
+                self.app_id = candidate
+                break
+        if self.app_id is None:
+            raise RuntimeError(f'{self.fw}: {binary}: none of the new app ids {new} is it')
+        self.key_dest = unique
+        self.set_mark()
+        if len(new) > 1:                # the others had the focus meanwhile: give it back
+            self.baker('requestFocusChange', f'int32:{self.app_id}')
+        end = time.time() + 90          # keys sent before it has drawn would be lost
+        while time.time() < end and self.display() is None:
+            time.sleep(0.25)
+        return self.app_id, unique
+
+    def stop_firmware_app(self):
+        """Stop the firmware apps in the chroot: the one started and those baker started with it
+        (the main menu starts the terminal, whose bus name the test apps use, and the book
+        reader). baker restarts an app that leaves without closing (restartCrashedApp), so they
+        are killed until they stay gone."""
+        for _ in range(6):
+            pids = [pid for name in FIRMWARE_APPS for pid in sudo_pids(self.fw, f'/usr/bin/{name}')]
+            if not pids:
+                time.sleep(2)
+                if not any(sudo_pids(self.fw, f'/usr/bin/{name}') for name in FIRMWARE_APPS):
+                    break
+                continue
+            for pid in pids:
+                run(['sudo', 'kill', '-9', str(pid)])
+            time.sleep(1)
+        self.firmware_app = None; self.key_dest = None
+
+    def calls(self):
+        """The audio server calls since the last mark, in order: ('call', member, prio, flush),
+        ('say', member, text), ('sound', what) -- audiostub's [CALL], [TTS] and [SOUND] lines."""
+        text = self.speech_text()[getattr(self, 'speech_mark', 0):]
+        out = []
+        for line in text.splitlines():
+            m = re.match(r'^\[CALL\] (\S+) (.*)$', line)
+            if m:
+                out.append(('call', m.group(1), m.group(2))); continue
+            m = re.match(r'^\[TTS\] (\w+): "(.*)"$', line)
+            if m:
+                out.append(('say', m.group(1), ' '.join(m.group(2).split()))); continue
+            m = re.match(r'^\[SOUND\] (.*)$', line)
+            if m:
+                out.append(('sound', m.group(1)))
+        return out
 
     # -- observation --
     def log_text(self):
@@ -436,7 +544,7 @@ class Sim:
         if name.startswith('centre:'):  # to the notification centre (its system dialogs), as baker
             self.inject(['to=com.humanware.app.notification'] + key_seq(name[7:]))   # would send it
         else:
-            self.inject(key_seq(name))
+            self.inject(self.to_app() + key_seq(name))
 
     def model(self):
         """The device model the services and test app run as (EEPROM byte 7), or None."""
@@ -454,7 +562,11 @@ class Sim:
             else:
                 raise ValueError(f'no computer-braille cell for {ch!r}')
         self.set_mark()
-        self.inject(seq)
+        self.inject(self.to_app() + seq)
+
+    def to_app(self):
+        """The injector's destination prefix: a firmware app's bus name (else the test app's)."""
+        return [f'to={self.key_dest}'] if self.key_dest else []
 
     def command(self, line, timeout=20):
         """Append a live-update command for the harness; wait for its 'cmd ... rc=' ack."""
@@ -1274,6 +1386,21 @@ SCENARIOS = {
     # The NLS eReader with Cellshock's nls-speech: the real adapter preloaded into the test app,
     # as bread-app-run does. Same wording as the firmware path except gaps in the adapter (to be
     # fixed in nls-speech): toggles and text fields say only their label.
+    # The firmware's own Settings app (firmware_app: started instead of a test app, keys go to
+    # it), as a model with text-to-speech: each row is said as it is reached.
+    'firmware-settings': dict(toggle_only=False, speaks=True, firmware_app='SystemSettings',
+                              firmwares={'3.1.0'}, steps=[
+        ('display', 'user settings'), ('said_exactly', ['user settings']),
+        ('press', 'next'), ('display', 'language profile'), ('said_exactly', ['language profile']),
+        ('press', 'next'), ('press', 'enter'), ('display', 'speech: on'), ('said', 'speech: on'),
+        ('press', 'exit'), ('display', 'speech settings'), ('said', 'speech settings'),
+    ]),
+    # The same app on the NLS eReader with nls-speech's adapter: the eReader's own menu, said.
+    'firmware-nls-speech': dict(toggle_only=False, nls_speech=True, firmware_app='SystemSettings', steps=[
+        ('display', 'user settings'), ('said_exactly', ['user settings']),
+        ('press', 'next'), ('display', 'braille profile'), ('said_exactly', ['braille profile']),
+        ('press', 'prev'), ('press', 'enter'), ('display', 'airplane mode: off'), ('said', 'airplane mode'),
+    ]),
     'nls-speech': dict(toggle_only=False, nls_speech=True, steps=[
         ('display', 'First action'),
         ('press', 'next'), ('said', 'Second action'),
@@ -1678,6 +1805,79 @@ SCENARIOS = {
     ]),
 }
 
+# ---- firmware app walks (--record) ------------------------------------------------
+# A walk starts one of the firmware's own apps and sends it keys; --record writes, for each step,
+# the display and every audio call the UI made (audiostub's [CALL] lines: priority and the
+# interrupt flag; [TTS]: what was said; [SOUND]) to a transcript, so that what the firmware says
+# can be compared with what a speech package says. Steps: a key name (see KEYS), ('type', text),
+# ('sleep', s). 'setup' runs in the app's namespace first; 'firmwares' limits a walk.
+WALKS = {
+    'settings-menus': {'app': 'SystemSettings', 'steps': ['next'] * 9 + ['prev'] * 2},
+    'settings-user': {'app': 'SystemSettings', 'steps': ['enter'] + ['next'] * 14},
+    'settings-values': {'app': 'SystemSettings', 'steps': ['enter', 'next', 'enter', 'next', 'enter', 'prev', 'next',
+                                                         'enter', 'prev', 'exit', 'exit']},
+    'main-menu': {'app': 'appmenu', 'steps': ['next'] * 8 + ['prev']},
+    'filemanager-edit': {'app': 'filemanager',
+                         'setup': 'printf "hello world\\n" > /mnt/user/userdata/documents/notes.txt',
+                         'steps': ['next', 'prev', 'space+dots1345', ('type', 'ab cd'), 'space+dots7', 'space+dots7',
+                                   ('type', 'x'), 'enter', 'next', 'prev', 'exit']},
+    'bookreader-read': {'app': 'bookreader',
+                        'setup': 'mkdir -p /mnt/user/userdata/books && printf "First paragraph of the test book. It has two sentences.\\n\\nSecond paragraph, which is short.\\n\\nThird and last paragraph.\\n" > /mnt/user/userdata/books/test-book.txt',
+                        'steps': ['enter', 'enter', 'next', 'next', 'prev', 'thumb-next', 'thumb-prev', 'space+dots1245', ('sleep', 6),
+                                  'space+dots78', 'exit']},
+    'settings-speech': {'app': 'SystemSettings', 'steps': ['next', 'next', 'enter'] + ['next'] * 12 + ['exit']},
+}
+
+def settle(sim, quiet=1.5, most=12):
+    """Wait until the display and the speech log have not changed for QUIET s (at most MOST s)."""
+    end = time.time() + most; last = None; since = time.time()
+    while time.time() < end:
+        now = (sim.display(), len(sim.speech_text()))
+        if now != last:
+            last, since = now, time.time()
+        elif time.time() - since >= quiet:
+            break
+        time.sleep(0.2)
+
+def record(fw, walk, model, nls_speech, out=None):
+    """Run WALK on FW as device MODEL (None: the configured EEPROM's), with nls-speech's adapter
+    preloaded if NLS_SPEECH, and write the transcript (returned as text)."""
+    w = WALKS[walk]
+    sim = Sim(fw)
+    sim.preload = ''
+    if nls_speech:
+        adapter = nls_speech_adapter()
+        if not adapter:
+            raise SystemExit('needs the adapter: scripts/fetch-nls-speech.sh root@DEVICE')
+        target = f'/opt/lib/nls-speech/{adapter.name}'
+        run(['sudo', 'install', '-D', '-m', '755', str(adapter), f'{sim.root}{target}'])
+        sim.preload = target
+    sim.use_model(model if model is not None else FIRMWARE_MODEL.get(fw))
+    variant = f'model{sim.model()}' + ('-nls-speech' if nls_speech else '')
+    lines = [f'# walk {walk} on {fw}, {variant}: {w["app"]}']
+    def note(label):
+        settle(sim)
+        lines.append(f'{label}: display {sim.display()!r}')
+        for c in sim.calls():
+            lines.append({'call': lambda: f'  call {c[1]} {c[2]}', 'say': lambda: f'  say  {c[1]} {c[2]!r}',
+                          'sound': lambda: f'  sound {c[1]}'}[c[0]]())
+    sim.set_mark()
+    sim.start_firmware_app(w['app'], w.get('setup', ''))
+    note('start')
+    for n, step in enumerate(w['steps'], 1):
+        if isinstance(step, tuple) and step[0] == 'type':
+            sim.type_text(step[1]); label = f'{n} type {step[1]!r}'
+        elif isinstance(step, tuple) and step[0] == 'sleep':
+            sim.set_mark(); time.sleep(step[1]); label = f'{n} sleep {step[1]}'
+        else:
+            sim.press(step); label = f'{n} {step}'
+        note(label)
+    sim.stop_firmware_app()
+    text = '\n'.join(lines) + '\n'
+    out = Path(out) if out else OUT / f'walk-{walk}-{fw}-{variant}.txt'
+    out.write_text(text)
+    return text
+
 def run_scenario(sim, name):
     sc = SCENARIOS[name]
     if sc.get('speaks') and not EEPROM:
@@ -1715,7 +1915,10 @@ def run_scenario(sim, name):
         sim.preload = target
     sim.use_model(scenario_model(sim.fw, sc), sc.get('keyboard'))
     sim_started = time.time()
-    sim.start_harness(sc['toggle_only'])
+    if sc.get('firmware_app'):          # one of the firmware's own apps, not a test app
+        sim.start_firmware_app(sc['firmware_app'], sc.get('setup', ''))
+    else:
+        sim.start_harness(sc['toggle_only'])
     results = []
     step_times = os.environ.get('UITEST_STEP_TIMES')
     for kind, arg in sc['steps']:
@@ -1835,7 +2038,14 @@ def main():
     ap.add_argument('--rows', action='store_true', help='with --probe: two action rows + toggle')
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--serial', action='store_true', help='run the firmwares one after the other')
+    ap.add_argument('--record', metavar='WALK', help='run a firmware app walk (WALKS) and write its transcript')
+    ap.add_argument('--model', type=int, help='with --record: the device model (EEPROM byte 7; 1 speaks, 5 is the NLS eReader)')
+    ap.add_argument('--nls-speech', action='store_true', help="with --record: preload nls-speech's adapter")
     a = ap.parse_args()
+    if a.record:
+        for fw in a.fw.split(','):
+            print(record(fw, a.record, a.model, a.nls_speech), flush=True)
+        return 0
     if a.list:
         print('scenarios:', ', '.join(SCENARIOS)); print('keys:', ', '.join(KEYS), '+ space+dotsNNN')
         return 0
