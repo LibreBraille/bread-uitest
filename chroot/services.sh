@@ -27,7 +27,9 @@ start() {  # binary bus-name
   for i in $(seq 1 120); do have "$2" && { echo "[services] $2"; return; }; sleep 0.5; done
   echo "[services] WARNING: $2 did not appear (see /tmp/$1.log)"
 }
-have com.humanware.service.audioserver || { setsid audiostub >/tmp/audiostub.log 2>&1 & }
+# AUDIOSTUB_CAPTURE_SOCKET: the capture socket audiostub listens on when the apps' socket
+# (NLS_AUDIO_CAPTURE_SOCKET) belongs to the real worker (uitest.py --nls-stack).
+have com.humanware.service.audioserver || { NLS_AUDIO_CAPTURE_SOCKET=${AUDIOSTUB_CAPTURE_SOCKET:-$NLS_AUDIO_CAPTURE_SOCKET} setsid audiostub >/tmp/audiostub.log 2>&1 & }
 have com.humanware.service.powermanager || { setsid PowerManagerService >/tmp/PowerManagerService.log 2>&1 & }
 start baker com.humanware.service.baker
 start BrailleTranslator com.humanware.service.brailletranslator

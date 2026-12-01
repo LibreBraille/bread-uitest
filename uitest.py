@@ -135,6 +135,76 @@ def nls_speech_adapter():
     found = sorted((HERE / 'work' / 'nls-speech').glob('adapter-*.so'))
     return found[-1] if found else None
 
+# The whole speech stack from packages (--nls-stack DIR: nls-audio and nls-speech .ipk files):
+# both adapters preloaded as nls-audio's S62apps wrapper does, and the real worker, with
+# nls-speech's normalize as its synthesizer and a player that logs each phrase to the speech
+# log as "[TTS] worker" when it starts and "[TTS] cut" if it is cut off. A phrase "plays" for
+# 30 ms a character (at most 3 s), so interruptions show. The worker has its own socket.
+STACK_SOCKET = '/run/nls-worker/capture.sock'
+STACK_PRELOAD = '/opt/lib/nls-speech/adapter-0.6-4.so:/opt/lib/nls-audio/adapter-0.6-4.so'
+STACK_SAY = '#!/bin/sh\n[ "$1" = say ] || exit 0\nexec /opt/lib/nls-speech/normalize\n'
+STACK_PLAY = r"""#!/bin/sh
+text=$(cat | tr '\n"' '  ')
+trap 'echo "[TTS] cut: \"$text\"" >> /tmp/audiostub.log; exit 0' TERM
+echo "[TTS] worker: \"$text\"" >> /tmp/audiostub.log
+sleep "$(awk -v n=${#text} 'BEGIN { t = n * 0.03; print (t > 3 ? 3 : t) }')" & wait
+"""
+
+def install_stack(sim, packages):
+    """Unpack the packages' files into the chroot and start the worker (see STACK_SOCKET)."""
+    import tarfile, tempfile, io
+    for ipk in sorted(Path(packages).glob('*.ipk')):
+        with tempfile.TemporaryDirectory() as tmp:
+            # opkg's format: a gzipped tar (or an ar archive) holding data.tar.gz.
+            if run(['tar', '-xzf', str(Path(ipk).resolve()), '-C', tmp]).returncode:
+                run(['ar', 'x', str(Path(ipk).resolve())], cwd=tmp)
+            done = run(['sudo', 'tar', '-xzf', str(Path(tmp) / 'data.tar.gz'), '-C', str(sim.root)])
+            if done.returncode:
+                raise SystemExit(f'{ipk}: {done.stderr}')
+    if os.environ.get('UITEST_STACK_ADAPTER'):      # debugging: another build of nls-speech's adapter
+        run(['sudo', 'install', '-m', '755', os.environ['UITEST_STACK_ADAPTER'],
+             f'{sim.root}/opt/lib/nls-speech/adapter-0.6-4.so'])
+    for name, body in (('say', STACK_SAY), ('play', STACK_PLAY)):
+        path = Path(tempfile.mkstemp()[1]); path.write_text(body)
+        run(['sudo', 'install', '-D', '-m', '755', str(path), f'{sim.root}/opt/lib/uitest/{name}']); path.unlink()
+    sim.preload = STACK_PRELOAD
+    sim.stack_preload = STACK_PRELOAD
+    sim.ensure_services()           # restarts kill every process in the chroot: the worker after
+    sim.ns(f'pkill -f "nls-audio/worker" ; rm -f {STACK_SOCKET}; mkdir -p /run/nls-worker /opt/etc && '
+           'NLS_AUDIO_ROOT= /opt/lib/nls-audio/control import enabled 1 >/dev/null 2>&1; '
+           'NLS_AUDIO_SYNTHESIZER=/opt/lib/uitest/say NLS_AUDIO_APLAY=/opt/lib/uitest/play '
+           'NLS_AUDIO_INPUT=/nonexistent NLS_AUDIO_JACK_DEVICE=/nonexistent '
+           f'exec /opt/lib/nls-audio/worker --speak {STACK_SOCKET} > /tmp/nls-worker.log 2>&1')
+    end = time.time() + 30
+    while time.time() < end and not (sim.root / STACK_SOCKET.lstrip('/')).exists():
+        time.sleep(0.2)
+    sim.capture_socket = STACK_SOCKET
+
+def stack_keymaps(sim, on):
+    """Add the stack's keys (nls-audio's keymap.awk with /opt/lib/nls-audio/keys/*.keys, as its
+    boot step does on the reader) to the chroot's eReader keymaps, or put the stock ones back."""
+    keymaps = sim.root / 'etc/keymapping'
+    for stock in keymaps.glob('*.xml.stock'):
+        run(['sudo', 'cp', str(stock), str(stock.with_suffix(''))])
+        if not on:
+            run(['sudo', 'rm', '-f', str(stock)])
+    if not on:
+        return
+    lib = sim.root / 'opt/lib/nls-audio'
+    keys = [line.split('\t') for f in sorted((lib / 'keys').glob('*.keys'))
+            for line in f.read_text().splitlines() if line and not line.startswith('#')]
+    for name in sorted({k[1] for k in keys if len(k) == 5 and k[0] == sim.fw}):
+        live = keymaps / f'keymap_{name}.xml'
+        additions = ''.join('\t'.join(k[2:]) + '\n' for k in keys if len(k) == 5 and k[0] == sim.fw and k[1] == name)
+        with tempfile.NamedTemporaryFile('w', delete=False) as f:
+            f.write(additions)
+        patched = run(['awk', '-v', f'additions={f.name}', '-f', str(lib / 'keymap.awk'), str(live)])
+        os.unlink(f.name)
+        if patched.returncode:
+            raise SystemExit(f'keymap_{name}.xml: {patched.stderr}')
+        run(['sudo', 'cp', '-n', str(live), str(live) + '.stock'])
+        run(['sudo', 'sh', '-c', 'cat > "$1"', '-', str(live)], input=patched.stdout)
+
 def eeprom_for(model, keyboard=None):
     """The configured EEPROM, or a copy of it with the model byte (7) or the keyboard type byte
     (6: 1 braille, 3 arrow keys, 4 multitap) changed (under work/)."""
@@ -263,7 +333,9 @@ class Sim:
         # change to either restarts them.
         marker = self.root / 'tmp/uitest-services'
         stub = self.root / 'usr/bin/audiostub'
-        wanted = f'{self.eeprom or "-"} {stub.stat().st_mtime_ns if stub.exists() else 0}'
+        stack = getattr(self, 'stack_preload', '')
+        wanted = f'{self.eeprom or "-"} {stub.stat().st_mtime_ns if stub.exists() else 0} {stack or "-"}'
+        stack_keymaps(self, bool(stack))
         started = read(marker).strip()
         if need <= bus_names(self.fw) and started == wanted:
             self.ensure_injector()
@@ -272,7 +344,9 @@ class Sim:
             run(['sudo', 'kill', '-9', str(pid)])
         ready = self.root / 'tmp/services-ready'    # services.sh is done (it waits for some)
         run(['sudo', 'rm', '-f', str(ready)])
-        self.ns('/services.sh')
+        # With the speech stack, the services get the adapters as from nls-audio's S62apps wrapper.
+        self.ns((f'LD_PRELOAD={stack} NLS_AUDIO_CAPTURE_SOCKET={STACK_SOCKET} '
+                 'AUDIOSTUB_CAPTURE_SOCKET=/run/nls-audio/capture.sock ' if stack else '') + '/services.sh')
         end = time.time() + timeout
         while time.time() < end:
             if ready.exists() and need <= bus_names(self.fw):
@@ -389,7 +463,8 @@ class Sim:
         # runs, and an app that forked away from it dies writing to the display with no reader.
         env = 'unset DAEMONIZE_APPS;'
         if self.preload:
-            env += f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1 NLS_AUDIO_CAPTURE_SOCKET=/run/nls-audio/capture.sock'
+            env += (f' LD_PRELOAD={self.preload} NLS_AUDIO_CAPTURE_PROMPTS=1'
+                    f' NLS_AUDIO_CAPTURE_SOCKET={getattr(self, "capture_socket", "/run/nls-audio/capture.sock")}')
         self.ns(f'{setup + "; " if setup else ""}{env} exec /usr/bin/{binary} > /tmp/fwapp-{binary}.log 2>&1')
         self.firmware_app = binary
         end = time.time() + timeout; unique = None
@@ -1825,6 +1900,8 @@ WALKS = {
                         'setup': 'mkdir -p /mnt/user/userdata/books && printf "First paragraph of the test book. It has two sentences.\\n\\nSecond paragraph, which is short.\\n\\nThird and last paragraph.\\n" > /mnt/user/userdata/books/test-book.txt',
                         'steps': ['enter', 'enter', 'next', 'next', 'prev', 'thumb-next', 'thumb-prev', 'space+dots1245', ('sleep', 6),
                                   'space+dots78', 'exit']},
+    'bookreader-aloud': {'app': 'bookreader', 'setup': 'mkdir -p /mnt/user/userdata/books && printf "First paragraph of the test book. It has two sentences.\\n\\nSecond paragraph, which is short.\\n\\nThird and last paragraph.\\n" > /mnt/user/userdata/books/test-book.txt',
+                         'steps': ['enter', 'enter', 'space+dots1248', ('sleep', 8), 'space+dots1248', ('sleep', 2), 'space+dots1248', ('sleep', 2), 'space+dots148', 'exit']},
     'settings-speech': {'app': 'SystemSettings', 'steps': ['next', 'next', 'enter'] + ['next'] * 12 + ['exit']},
 }
 
@@ -1839,7 +1916,7 @@ def settle(sim, quiet=1.5, most=12):
             break
         time.sleep(0.2)
 
-def record(fw, walk, model, nls_speech, out=None):
+def record(fw, walk, model, nls_speech, out=None, stack=None):
     """Run WALK on FW as device MODEL (None: the configured EEPROM's), with nls-speech's adapter
     preloaded if NLS_SPEECH, and write the transcript (returned as text)."""
     w = WALKS[walk]
@@ -1853,7 +1930,9 @@ def record(fw, walk, model, nls_speech, out=None):
         run(['sudo', 'install', '-D', '-m', '755', str(adapter), f'{sim.root}{target}'])
         sim.preload = target
     sim.use_model(model if model is not None else FIRMWARE_MODEL.get(fw))
-    variant = f'model{sim.model()}' + ('-nls-speech' if nls_speech else '')
+    if stack:
+        install_stack(sim, stack)
+    variant = f'model{sim.model()}' + ('-nls-stack' if stack else '-nls-speech' if nls_speech else '')
     lines = [f'# walk {walk} on {fw}, {variant}: {w["app"]}']
     def note(label):
         settle(sim)
@@ -2041,10 +2120,11 @@ def main():
     ap.add_argument('--record', metavar='WALK', help='run a firmware app walk (WALKS) and write its transcript')
     ap.add_argument('--model', type=int, help='with --record: the device model (EEPROM byte 7; 1 speaks, 5 is the NLS eReader)')
     ap.add_argument('--nls-speech', action='store_true', help="with --record: preload nls-speech's adapter")
+    ap.add_argument('--nls-stack', metavar='DIR', help='with --record: the speech stack from the nls-audio and nls-speech packages in DIR, with the real worker')
     a = ap.parse_args()
     if a.record:
         for fw in a.fw.split(','):
-            print(record(fw, a.record, a.model, a.nls_speech), flush=True)
+            print(record(fw, a.record, a.model, a.nls_speech, stack=a.nls_stack), flush=True)
         return 0
     if a.list:
         print('scenarios:', ', '.join(SCENARIOS)); print('keys:', ', '.join(KEYS), '+ space+dotsNNN')
