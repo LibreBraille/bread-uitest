@@ -997,7 +997,7 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Save'), ('press', 'enter'),
         ('event', 'answered 8 0 1'), ('cmd', 'use 8'), ('noevent', 1.5),  # once
         ('cmd', 'show 8'), ('press', 'exit'), ('event', 'answered 8 0 0'),
-        ('reject', 'rows 1=Row'), ('reject', 'insert 0 5 Row'),
+        ('reject', 'rows 1=Row'), ('reject', 'insert 99 5 Row'),
         ('cmd', 'use 0'), ('cmd', 'destroy 8'),
         ('reject', 'form 9 - Orphan|Save|Cancel'),
         ('press', 'enter'), ('event', 'activated 0 1'),
@@ -1031,7 +1031,7 @@ SCENARIOS = {
         ('press', 'next'), ('display', 'Save'),
         ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('press', 'prev'), ('display', 'Wifi: Off'),
         ('press', 'prev'), ('display', 'Name ⣏carol ⣹'),
-        ('reject', 'label 1 Other'), ('reject', 'insert 0 5 Row'),   # widgets only
+        ('reject', 'label 1 Other'), ('reject', 'insert 99 5 Row'),   # widgets and action rows (0.4-5), within it
         ('cmd', 'cursor 2'), ('display', 'Mode: Fast'),
         # Controls that change shape: a fresh form takes the old one's place, shown before its
         # widgets are added (so it does not open editing), with the cursor where it was.
@@ -1077,6 +1077,26 @@ SCENARIOS = {
         ('press', 'prev'), ('display', 'Sound: Off'), ('press', 'next'),
         ('press', 'exit'), ('event', 'answered 8 0 0'), ('display', 'First action'),
         ('cmd', 'use 0'), ('cmd', 'destroy 8'),
+    ]),
+    # Action rows in a form (runtime 0.4-5): Enter reports the row and the form stays open, its
+    # fields as the user left them, so an app can open something over it (an editor for notes) and
+    # come back. The row is relabelled in place, and the form answers with the values kept.
+    'form-action': dict(toggle_only=False, steps=[
+        ('display', 'First action'),
+        ('cmd', 'form 9 0 Task|Save|Cancel'), ('cmd', 'use 9'),
+        ('cmd', 'text 70 0 Name|bob'), ('cmd', 'toggle 71 0 Done|On|Off'),
+        ('reject', 'insert 3 72 Notes'), ('cmd', 'insert 2 72 Notes'), ('cmd', 'show 9'),
+        ('display', 'Name ⣏⢃⢕⢃ ⣹'), ('type', 'ann'), ('press', 'enter'), ('activated', 70),
+        ('text', (70, 'ann')), ('display', 'Done: Off'),
+        ('press', 'enter'), ('state', (71, 1)), ('display', 'Done: On'),
+        ('press', 'next'), ('display', 'Notes'), ('press', 'enter'), ('activated', 72),
+        ('stable', 'Notes'), ('noevent', 1),
+        ('cmd', 'label 2 Notes: 2 lines'), ('display', 'Notes: 2 lines'),
+        ('press', 'prev'), ('display', 'Done: On'), ('press', 'prev'), ('display', 'Name ⣏ann ⣹'),
+        ('cmd', 'insert 0 73 Due'), ('stable', 'Name ⣏ann ⣹'), ('press', 'prev'), ('display', 'Due'),
+        ('press', 'next'), ('press', 'next'), ('press', 'next'), ('press', 'next'), ('display', 'Save'),
+        ('press', 'enter'), ('event', 'answered 9 0 1'), ('display', 'First action'),
+        ('cmd', 'use 0'), ('cmd', 'destroy 9'),
     ]),
     # A device without a braille keyboard (EEPROM keyboard type 3, arrow keys): text fields are the
     # firmware's ArrowInputEditPrompt, so braille typing does not change them.
@@ -1441,11 +1461,11 @@ SCENARIOS = {
         # Taken: the refusal line goes, the reader again on the next field.
         ('display', 'sort by name: on'), ('look', 2),
         ('press', 'prev'), ('display', 'owner ⣏ann ⣹'),
-        ('press', 'next'), ('press', 'next'), ('display', 'done'), ('press', 'enter'),
+        ('press', 'next'), ('press', 'next'), ('display', 'about'), ('press', 'next'), ('display', 'done'), ('press', 'enter'),
         ('logged', 'profile done ann true'), ('display', 'add task'),
     ]),
     # A live form's field actions on the menu key. The menu goes over the form, and the form
-    # follows what it did.
+    # follows what it did. Then its action row.
     'rust-live-form-menu': dict(toggle_only=False, program=('BREAD_UI_TASKS', 'tasks: ready'), steps=[
         ('display', 'add task'),
         ('press', 'menu-key'), ('sleep', 1), ('display', 'add task'),
@@ -1460,7 +1480,13 @@ SCENARIOS = {
         ('press', 'menu-key'), ('display', 'clear owner'), ('press', 'enter'),
         ('logged', 'profile owner cleared'), ('display', 'owner ⣏⢀⣹'),   # cleared while it is edited
         ('press', 'next'), ('press', 'menu-key'), ('nosound', 1), ('display', 'sort by name: off'),  # no actions
-        ('press', 'next'), ('display', 'done'), ('press', 'enter'), ('logged', 'profile done  false'),
+        # An action row (bread-app-runtime 0.4-5): Enter opens the full-screen editor over the
+        # form, which stays; Exit there comes back to the form, the row relabelled in place.
+        ('press', 'next'), ('display', 'about'), ('press', 'enter'), ('logged', 'profile Pressed'),
+        ('display', 'about ⣏⢀⣹'), ('type', 'hi'), ('display', 'about ⣏hi⢀⣹'), ('press', 'exit'),
+        ('logged', 'profile about "hi"'), ('display', 'about: hi'),
+        ('press', 'prev'), ('display', 'sort by name: off'), ('press', 'next'), ('press', 'next'),
+        ('display', 'done'), ('press', 'enter'), ('logged', 'profile done  false'),
     ]),
     # bread-ui's tasks example (Rust, github.com/LibreBraille/bread-ui, examples/tasks.rs): set
     # BREAD_UI_TASKS in local.conf to its build for the reader. Screens in the reader's own widgets:
