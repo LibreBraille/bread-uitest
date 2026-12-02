@@ -92,9 +92,11 @@ KEYS = {
     # key's bit (Previous bit 20, Next bit 23).
     'thumb-next': ['0:1:611', '0:0:611', f'2:255:{0x800000}'],
     'thumb-prev': ['0:1:610', '0:0:610', f'2:255:{0x100000}'],
-    # The side volume keys (gpio_keys): raw evdev KEY_VOLUMEUP / KEY_VOLUMEDOWN down and up.
-    'volume-up': ['0:1:115', '0:0:115'],
-    'volume-down': ['0:1:114', '0:0:114'],
+    # The side volume keys (gpio_keys): raw evdev KEY_VOLUMEUP / KEY_VOLUMEDOWN down and up, then
+    # the key event with that code (type 2), which BaseApp maps to SetVolumeUp/Down. Not captured
+    # from a device: on the reader the apps read the key device themselves.
+    'volume-up': ['0:1:115', '0:0:115', '2:255:115'],
+    'volume-down': ['0:1:114', '0:0:114', '2:255:114'],
 }
 def key_seq(name):
     if name in KEYS:
