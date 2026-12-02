@@ -92,6 +92,9 @@ KEYS = {
     # key's bit (Previous bit 20, Next bit 23).
     'thumb-next': ['0:1:611', '0:0:611', f'2:255:{0x800000}'],
     'thumb-prev': ['0:1:610', '0:0:610', f'2:255:{0x100000}'],
+    # The side volume keys (gpio_keys): raw evdev KEY_VOLUMEUP / KEY_VOLUMEDOWN down and up.
+    'volume-up': ['0:1:115', '0:0:115'],
+    'volume-down': ['0:1:114', '0:0:114'],
 }
 def key_seq(name):
     if name in KEYS:
@@ -144,6 +147,9 @@ STACK_SOCKET = '/run/nls-worker/capture.sock'
 STACK_PRELOAD = '/opt/lib/nls-speech/adapter-0.6-4.so:/opt/lib/nls-audio/adapter-0.6-4.so'
 STACK_SAY = '#!/bin/sh\n[ "$1" = say ] || exit 0\nexec /opt/lib/nls-speech/normalize\n'
 STACK_PLAY = r"""#!/bin/sh
+# A sound file (the worker's volume blip and boundary beep) is an argument; speech comes on stdin.
+for last; do :; done
+case "$last" in *.wav) echo "[SOUND] worker ${last##*/}" >> /tmp/audiostub.log; exit 0;; esac
 text=$(cat | tr '\n"' '  ')
 trap 'echo "[TTS] cut: \"$text\"" >> /tmp/audiostub.log; exit 0' TERM
 echo "[TTS] worker: \"$text\"" >> /tmp/audiostub.log
@@ -174,6 +180,8 @@ def install_stack(sim, packages):
            'NLS_AUDIO_ROOT= /opt/lib/nls-audio/control import enabled 1 >/dev/null 2>&1; '
            'NLS_AUDIO_SYNTHESIZER=/opt/lib/uitest/say NLS_AUDIO_APLAY=/opt/lib/uitest/play '
            'NLS_AUDIO_INPUT=/nonexistent NLS_AUDIO_JACK_DEVICE=/nonexistent '
+           # As nls-audio's service: on 3.1 the firmware's audio server owns the volume.
+           f'NLS_AUDIO_FIRMWARE_VOLUME={1 if sim.fw == "3.1.0" else 0} '
            f'exec /opt/lib/nls-audio/worker --speak {STACK_SOCKET} > /tmp/nls-worker.log 2>&1')
     end = time.time() + 30
     while time.time() < end and not (sim.root / STACK_SOCKET.lstrip('/')).exists():
@@ -1916,6 +1924,8 @@ WALKS = {
     'bookreader-aloud-stock': {'app': 'bookreader', 'setup': 'rm -f /mnt/profile/userprofile/bookprofiles/test-book.txt_*; mkdir -p /mnt/user/userdata/books && printf "First paragraph of the test book. It has two sentences.\\n\\nSecond paragraph, which is short.\\n\\nThird and last paragraph.\\n" > /mnt/user/userdata/books/test-book.txt',
                                'steps': ['enter', 'enter', 'space+dots1245', ('sleep', 8), 'space+dots1245', ('sleep', 2), 'space+dots1245', ('sleep', 2), 'space+dots78', 'exit']},
     'settings-speech': {'app': 'SystemSettings', 'steps': ['next', 'next', 'enter'] + ['next'] * 12 + ['exit']},
+    # The volume keys in a firmware app: what it asks the audio server (applyAudioAction).
+    'volume-keys': {'app': 'SystemSettings', 'steps': ['volume-up', 'volume-up', 'volume-down', 'next']},
 }
 
 def settle(sim, quiet=1.5, most=12):
