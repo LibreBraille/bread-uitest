@@ -1905,6 +1905,8 @@ WALKS = {
     # Reading a longer book aloud without interruption, then stopping it (Enter+C).
     'bookreader-continuous': {'app': 'bookreader', 'setup': 'mkdir -p /mnt/user/userdata/books && printf "One. First paragraph.\\n\\nTwo. Second paragraph.\\n\\nThree. Third paragraph.\\n\\nFour. Fourth paragraph.\\n\\nFive. Fifth paragraph.\\n\\nSix. Sixth paragraph.\\n" > /mnt/user/userdata/books/test-book.txt',
                               'steps': ['enter', 'enter', ('sleep', 10), 'space+dots1248', ('sleep', 20), 'space+dots148', ('sleep', 2), 'next', 'exit']},
+    'bookreader-continuous-stock': {'app': 'bookreader', 'setup': 'mkdir -p /mnt/user/userdata/books && printf "One. First paragraph.\\n\\nTwo. Second paragraph.\\n\\nThree. Third paragraph.\\n\\nFour. Fourth paragraph.\\n\\nFive. Fifth paragraph.\\n\\nSix. Sixth paragraph.\\n" > /mnt/user/userdata/books/test-book.txt',
+                                    'steps': ['enter', 'enter', ('sleep', 10), 'space+dots1245', ('sleep', 20), 'space+dots78', ('sleep', 2), 'next', 'exit']},
     # A long book (40 paragraphs), read aloud for a while.
     'bookreader-long': {'app': 'bookreader', 'setup': 'mkdir -p /mnt/user/userdata/books && i=1; while [ $i -le 40 ]; do printf "Paragraph %d. It is here.\\n\\n" $i; i=$((i+1)); done > /mnt/user/userdata/books/test-book.txt',
                         'steps': ['enter', 'enter', ('sleep', 5), 'space+dots1248', ('sleep', 20), 'space+dots148', ('sleep', 2), 'exit']},
