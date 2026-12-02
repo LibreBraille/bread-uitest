@@ -170,7 +170,7 @@ def install_stack(sim, packages):
     sim.preload = STACK_PRELOAD
     sim.stack_preload = STACK_PRELOAD
     sim.ensure_services()           # restarts kill every process in the chroot: the worker after
-    sim.ns(f'pkill -f "nls-audio/worker" ; rm -f {STACK_SOCKET}; mkdir -p /run/nls-worker /opt/etc && '
+    sim.ns(f'pkill -f "[n]ls-audio/worker --speak" ; rm -f {STACK_SOCKET}; mkdir -p /run/nls-worker /opt/etc && '
            'NLS_AUDIO_ROOT= /opt/lib/nls-audio/control import enabled 1 >/dev/null 2>&1; '
            'NLS_AUDIO_SYNTHESIZER=/opt/lib/uitest/say NLS_AUDIO_APLAY=/opt/lib/uitest/play '
            'NLS_AUDIO_INPUT=/nonexistent NLS_AUDIO_JACK_DEVICE=/nonexistent '
