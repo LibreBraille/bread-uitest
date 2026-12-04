@@ -130,7 +130,7 @@ FIRMWARE_MODEL = {'2.6.0': SPEAKING_MODEL}
 def scenario_model(fw, sc):
     return SPEAKING_MODEL if sc.get('speaks') else FIRMWARE_MODEL.get(fw)
 
-# Cellshock's nls-speech package adds speech to the NLS eReader: bread-app-run preloads its
+# Openbread's nls-speech package adds speech to the NLS eReader: bread-app-run preloads its
 # adapter into Bread apps, and the adapter sends what the UI says to the nls-audio worker's
 # socket, which audiostub stands in for. The adapter is an Openbread binary, fetched from a
 # device by scripts/fetch-nls-speech.sh into work/nls-speech/ (never committed).
@@ -1468,7 +1468,7 @@ SCENARIOS = {
         ('cmd', 'sayafter Second phrase'), ('queued', 'Second phrase'),    # brt_say_after does not
         ('cmd', 'feedback 6'), ('beeped', 'BeepError.wav'),             # brt_feedback: the error tone
     ]),
-    # The NLS eReader with Cellshock's nls-speech: the real adapter preloaded into the test app,
+    # The NLS eReader with Openbread's nls-speech: the real adapter preloaded into the test app,
     # as bread-app-run does. Same wording as the firmware path except gaps in the adapter (to be
     # fixed in nls-speech): toggles and text fields say only their label.
     # The firmware's own Settings app (firmware_app: started instead of a test app, keys go to
@@ -1524,7 +1524,7 @@ SCENARIOS = {
         ('press', 'exit'), ('event', 'closed 50 0'), ('said', 'Speed: Fast'),
     ]),
     # A stock NLS eReader (model 5) has no text-to-speech: the firmware keeps the UI silent, and
-    # so does brt_speak. Cellshock's nls-speech package adds speech (the nls-speech scenario).
+    # so does brt_speak. Openbread's nls-speech package adds speech (the nls-speech scenario).
     'silence': dict(toggle_only=False, firmwares={'3.1.0', '3.0.1'}, steps=[
         ('display', 'First action'),
         ('press', 'next'), ('display', 'Second action'), ('silent', 2),
@@ -1994,15 +1994,15 @@ def run_scenario(sim, name):
     sim.app = sc.get('app', 'runtime')
     sim.ready = 'polling for'
     if sc.get('program'):
-        # An app built elsewhere (e.g. a Rust example): staged with this cellshock's runtime library.
+        # An app built elsewhere (e.g. a Rust example): staged with BREAD_SDK's runtime library.
         variable, sim.ready = sc['program']
         binary = Path(CONF.get(variable, ''))
-        # BREAD_SDK_LIBRARY: a bread-sdk build's dist/libbread-app.so, to try a runtime change first.
-        library = Path(os.environ.get('BREAD_SDK_LIBRARY') or Path(CONF.get('CELLSHOCK', '')) / 'dist/payload/libbread-app.so')
+        # BREAD_SDK_LIBRARY: another build's libbread-app.so, to try a runtime change first.
+        library = Path(os.environ.get('BREAD_SDK_LIBRARY') or Path(CONF.get('BREAD_SDK', '')) / 'dist/libbread-app.so')
         if not CONF.get(variable) or not binary.is_file():
             return [(f'set {variable} in local.conf to the built ARM binary', True, 'SKIPPED')]
         if not library.is_file():
-            return [('needs the runtime built in CELLSHOCK (make apps)', True, 'SKIPPED')]
+            return [('needs the runtime built in BREAD_SDK (make)', True, 'SKIPPED')]
         run(['sudo', 'install', '-m', '755', str(binary), f'{sim.root}{PROGRAM}'])
         run(['sudo', 'install', '-D', '-m', '755', str(library), f'{sim.root}{RUNTIME_LIBRARY}'])
         sim.app = 'program'

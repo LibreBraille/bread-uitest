@@ -1,8 +1,10 @@
 # Copy to local.conf (gitignored) and adjust. Plain KEY=VALUE lines only:
 # uitest.py reads this file too, so no shell syntax.
 
-# A cellshock checkout: provides the runtime under test and the activation coordinator.
-CELLSHOCK=/path/to/cellshock
+# A Leaven checkout (github.com/LibreBraille/leaven): provides the activation coordinator.
+LEAVEN=/path/to/leaven
+# A bread-sdk checkout (github.com/LibreBraille/bread-sdk): provides the runtime under test.
+BREAD_SDK=/path/to/bread-sdk
 
 # Firmware versions to test, with optional per-version chroot locations
 # (default work/chroot/VERSION).
@@ -23,6 +25,4 @@ FIRMWARES=3.1.0 3.0.1 2.6.0
 # bread-ui's tasks example (github.com/LibreBraille/bread-ui), likewise:
 #   cargo zigbuild --release --target armv7-unknown-linux-gnueabihf.2.26 --example tasks
 #BREAD_UI_TASKS=/path/to/bread-ui/target/armv7-unknown-linux-gnueabihf/release/examples/tasks
-# Both need bread-app-runtime 0.3-5. Until Cellshock carries it, run uitest.py with
-# BREAD_SDK_LIBRARY set to a bread-sdk build's dist/libbread-app.so (and build.sh with
-# BREAD_SDK_RUNTIME set to its runtime/source for the harness scenarios).
+# Both run with BREAD_SDK's dist/libbread-app.so (make in the bread-sdk checkout).

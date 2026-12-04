@@ -6,12 +6,12 @@
 # CHROOT_<VERSION> from local.conf, else work/chroot/VERSION.
 #
 # Steps: extract the image (inside a throwaway mount namespace, so nothing stays
-# mounted), install qemu-arm-static, install cellshock's activation coordinator with a
+# mounted), install qemu-arm-static, install Leaven's activation coordinator with a
 # test activation latch, stage the bread-uitest binaries, then run the services once so
 # they create their user profile, and select computer braille (plain-ASCII cells).
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
-require_cellshock
+require_leaven
 VERSION=${1:?usage: $0 VERSION ROOTFS_IMAGE [DESTINATION]}
 IMAGE=$(realpath "${2:?usage: $0 VERSION ROOTFS_IMAGE [DESTINATION]}")
 DEST=$(realpath -m "${3:-$(chroot_for "$VERSION")}")
@@ -32,8 +32,8 @@ sudo unshare --mount --propagation private -- sh -ec '
 echo "== qemu, activation latch"
 sudo install -m 755 "$QEMU" "$DEST/usr/bin/qemu-arm-static"
 sudo install -d "$DEST/usr/lib/bread-boot" "$DEST/etc/unlocker" "$DEST/mnt/profile"
-sudo install -m 755 "$CELLSHOCK/boot/bread-boot" "$DEST/usr/lib/bread-boot/bread-boot"
-sudo install -m 644 "$CELLSHOCK/boot/allowed.sh" "$DEST/usr/lib/bread-boot/allowed.sh"
+sudo install -m 755 "$LEAVEN/src/boot/bread-boot" "$DEST/usr/lib/bread-boot/bread-boot"
+sudo install -m 644 "$LEAVEN/src/boot/allowed.sh" "$DEST/usr/lib/bread-boot/allowed.sh"
 # bread-boot allows activation when these two files exist and are identical.
 printf 'bread-uitest %s\nactivated-for-test\n' "$VERSION" | sudo tee "$DEST/etc/sw-versions" >/dev/null
 sudo install -m 600 "$DEST/etc/sw-versions" "$DEST/etc/unlocker/activation"

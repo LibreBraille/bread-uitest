@@ -2,7 +2,7 @@
 """The firmware's message ids: the gettext catalogs its UI translates labels with.
 
 Any label an app shows that is one of these ids comes out in the device's language (see TEXT
-AND TRANSLATION in cellshock's native_runtime.h). The catalogs differ between firmware
+AND TRANSLATION in bread-sdk's native_runtime.h). The catalogs differ between firmware
 versions, so this reads them from a firmware chroot or a device, never from a list kept here.
 
   scripts/message-ids.py list [--fw 3.1.0 | --device root@HOST] [--lang en]
@@ -10,7 +10,7 @@ versions, so this reads them from a firmware chroot or a device, never from a li
   scripts/message-ids.py check ID...
         whether each id is in both configured firmwares, and its English text
   scripts/message-ids.py sdk
-        the BREAD_TEXT_* block for cellshock's app.h, from SDK_IDS below, checked against both
+        the BREAD_TEXT_* block for bread-sdk's app.h, from SDK_IDS below, checked against both
         firmwares (paste it over the block in app.h)
 
 Braille text comes from the "br" catalog; speech prefers "br_tts", the spoken wording ("U S B"

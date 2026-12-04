@@ -1,6 +1,6 @@
 # bread-uitest
 
-UI tests for cellshock's **bread-app-runtime** on real NLS eReader / Braille Reader
+UI tests for the Bread SDK's **bread-app-runtime** on real NLS eReader / Braille Reader
 firmware, without a device. The firmware's own services and UI libraries run under
 **qemu user-mode emulation** in a chroot of a decrypted root filesystem. Tests send
 keys the way the firmware's input service does, and read the braille display back as
@@ -20,7 +20,9 @@ been tried yet.
 - `qemu-user-static` (provides `qemu-arm-static`), `util-linux`, `python3`, `curl`, `xz`
 - The host's D-Bus development headers (`libdbus-1-dev` on Debian/Ubuntu, `dbus` on Arch)
 - `gdb` with ARM support, only for debugging firmware services
-- A checkout of **cellshock** (the runtime under test and its activation coordinator)
+- A checkout of [**bread-sdk**](https://github.com/LibreBraille/bread-sdk) (the runtime under
+  test) and one of [**Leaven**](https://github.com/LibreBraille/leaven), formerly Cellshock
+  (its activation coordinator, `bread-boot`)
 - The decrypted root filesystem image (`rootfs.ext2`) of each firmware to test, made
   with your own tools. Nothing from the firmware is distributed here.
 - Optional: SSH root access to a device, to copy its EEPROM (see below)
@@ -28,7 +30,7 @@ been tried yet.
 ## Setup
 
 ```sh
-cp local.conf.example local.conf               # set CELLSHOCK (and EEPROM, if any)
+cp local.conf.example local.conf               # set LEAVEN, BREAD_SDK (and EEPROM, if any)
 scripts/fetch-toolchain.sh                     # Arm GCC 10.3, checksum-verified
 scripts/register-binfmt.sh                     # run ARM binaries with qemu-arm-static
 scripts/dump-eeprom.sh root@DEVICE             # optional: work/eeprom.bin
@@ -39,7 +41,7 @@ scripts/setup-chroot.sh 2.6.0 /path/to/2.6.0/rootfs.ext2
 ```
 
 `setup-chroot.sh` extracts the image to `work/chroot/VERSION`. It then installs
-`qemu-arm-static` and cellshock's `bread-boot` with a test activation latch, and builds
+`qemu-arm-static` and Leaven's `bread-boot` with a test activation latch, and builds
 and stages the binaries below. Finally it starts the services once, so they create
 their user profile, and selects computer braille so the display decodes to plain text.
 It leaves nothing mounted.
@@ -98,7 +100,7 @@ scenarios. The whole suite takes about 9 minutes.
 | `sdk-surface-root` | a surface root as Braille Shell's: drawn, takes keys, keeps Exit, drawn again after a message over it, and a surface pushed over it |
 | `sdk-speak` | `bread_app_speak` from any screen and a surface's frame speech, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
-| `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
+| `nls-speech` | what an NLS eReader with Openbread's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
 | `firmware-settings` | the firmware's own Settings app (see Firmware apps) as a model with text-to-speech: each row said as it is reached, the Speech page; 3.1.0 only |
 | `firmware-nls-speech` | the firmware's Settings app on the NLS eReader with nls-speech's adapter: its rows said; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 and 3.0.1 only |
@@ -319,7 +321,7 @@ phrase the UI sends it to `/tmp/audiostub.log` as `[TTS] member: "text"`:
 `Capabilities::hasTTSAvailable()` is "model is not 5". The NLS eReader (model 5) is the one
 model the firmware treats as having no text-to-speech. On a stock eReader, `Displayer`
 never enables speech and the UI stays silent; that is what the `silence` scenario checks.
-Cellshock's `nls-speech` package adds speech to the eReader. `bread-app-run` preloads its
+Openbread's `nls-speech` package adds speech to the eReader. `bread-app-run` preloads its
 adapter into Bread apps. The adapter hooks the firmware's speech points (`Prompt`,
 `MultipleValuePrompt`, `EditPrompt` keystrokes, `Displayer`), and sends what the UI says as
 datagrams to `/run/nls-audio/capture.sock`. The nls-audio worker then voices it with eSpeak
@@ -508,4 +510,4 @@ first frame is the handler itself, so catch the signal in gdb instead.
 
 ## License
 
-MIT, like cellshock. See [LICENSE](LICENSE).
+MIT, like Leaven and the Bread SDK. See [LICENSE](LICENSE).

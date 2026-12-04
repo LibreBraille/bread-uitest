@@ -3,7 +3,7 @@
 #   ./build.sh               stage into every configured chroot that exists
 #   ./build.sh CHROOT...     stage into these
 # Binaries (work/out):
-#   bread-harness  test app: the cellshock runtime + src/harness.cpp
+#   bread-harness  test app: the bread-sdk runtime + src/harness.cpp
 #   bread-sdk-harness  test app on the Bread SDK (app.h), with a widget root: src/sdk-harness.c
 #   audiostub      stand-in for com.humanware.service.audioserver
 #   injectseq      sends hwcommon.key_event onKeyEvent sequences
@@ -16,10 +16,10 @@
 # (GLIBC 2.26 / GLIBCXX_3.4.24).
 set -euo pipefail
 . "$(dirname "$0")/scripts/lib.sh"
-require_cellshock
-# The runtime under test: cellshock's snapshot, or BREAD_SDK_RUNTIME (a bread-sdk checkout's
-# runtime/source) to try a change there first.
-RUNTIME="${BREAD_SDK_RUNTIME:-$CELLSHOCK/runtime/bread-app-runtime/source}"
+require_bread_sdk
+# The runtime under test: BREAD_SDK's, or BREAD_SDK_RUNTIME (another runtime/source) to try a
+# change there first.
+RUNTIME="${BREAD_SDK_RUNTIME:-$BREAD_SDK/runtime/source}"
 [ -x "$TOOLCHAIN/bin/arm-none-linux-gnueabihf-g++" ] || die "no toolchain at $TOOLCHAIN (run scripts/fetch-toolchain.sh)"
 CC="$TOOLCHAIN/bin/arm-none-linux-gnueabihf-gcc"
 CXX="$TOOLCHAIN/bin/arm-none-linux-gnueabihf-g++"
