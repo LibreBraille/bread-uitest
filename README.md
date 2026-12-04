@@ -1,6 +1,6 @@
 # bread-uitest
 
-UI tests for cellshock's **bread-app-runtime** on real NLS eReader / Braille Reader
+UI tests for the Bread SDK's **bread-app-runtime** on real NLS eReader / Braille Reader
 firmware, without a device. The firmware's own services and UI libraries run under
 **qemu user-mode emulation** in a chroot of a decrypted root filesystem. Tests send
 keys the way the firmware's input service does, and read the braille display back as
@@ -20,7 +20,9 @@ been tried yet.
 - `qemu-user-static` (provides `qemu-arm-static`), `util-linux`, `python3`, `curl`, `xz`
 - The host's D-Bus development headers (`libdbus-1-dev` on Debian/Ubuntu, `dbus` on Arch)
 - `gdb` with ARM support, only for debugging firmware services
-- A checkout of **cellshock** (the runtime under test and its activation coordinator)
+- A checkout of [**bread-sdk**](https://github.com/LibreBraille/bread-sdk) (the runtime under
+  test) and one of [**Leaven**](https://github.com/LibreBraille/leaven), formerly Cellshock
+  (its activation coordinator, `bread-boot`)
 - The decrypted root filesystem image (`rootfs.ext2`) of each firmware to test, made
   with your own tools. Nothing from the firmware is distributed here.
 - Optional: SSH root access to a device, to copy its EEPROM (see below)
@@ -28,7 +30,7 @@ been tried yet.
 ## Setup
 
 ```sh
-cp local.conf.example local.conf               # set CELLSHOCK (and EEPROM, if any)
+cp local.conf.example local.conf               # set LEAVEN, BREAD_SDK (and EEPROM, if any)
 scripts/fetch-toolchain.sh                     # Arm GCC 10.3, checksum-verified
 scripts/register-binfmt.sh                     # run ARM binaries with qemu-arm-static
 scripts/dump-eeprom.sh root@DEVICE             # optional: work/eeprom.bin
@@ -39,7 +41,7 @@ scripts/setup-chroot.sh 2.6.0 /path/to/2.6.0/rootfs.ext2
 ```
 
 `setup-chroot.sh` extracts the image to `work/chroot/VERSION`. It then installs
-`qemu-arm-static` and cellshock's `bread-boot` with a test activation latch, and builds
+`qemu-arm-static` and Leaven's `bread-boot` with a test activation latch, and builds
 and stages the binaries below. Finally it starts the services once, so they create
 their user profile, and selects computer braille so the display decodes to plain text.
 It leaves nothing mounted.
@@ -98,7 +100,9 @@ scenarios. The whole suite takes about 9 minutes.
 | `sdk-surface-root` | a surface root as Braille Shell's: drawn, takes keys, keeps Exit, drawn again after a message over it, and a surface pushed over it |
 | `sdk-speak` | `bread_app_speak` from any screen and a surface's frame speech, as a model with text-to-speech |
 | `speech` | what every widget, screen and dialog says, and `brt_speak`, as a model with text-to-speech |
-| `nls-speech` | what an NLS eReader with Cellshock's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
+| `nls-speech` | what an NLS eReader with Openbread's `nls-speech` says, with the real adapter preloaded; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
+| `firmware-settings` | the firmware's own Settings app (see Firmware apps) as a model with text-to-speech: each row said as it is reached, the Speech page; 3.1.0 only |
+| `firmware-nls-speech` | the firmware's Settings app on the NLS eReader with nls-speech's adapter: its rows said; 3.1.0 and 3.0.1 only, and only after `scripts/fetch-nls-speech.sh` |
 | `silence` | a stock NLS eReader (no `nls-speech`): the UI and `brt_speak` stay silent; 3.1.0 and 3.0.1 only |
 | `lifecycle` | Home and then app close with a question over a message over a list whose choice row's firmware list is open |
 | `poll-wait` | the harness waiting until something happens (runtime 0.3-7, `brt_poll_fds`): idle it hardly wakes; a key, a message's timeout and a question answered each wake it; stress between waits |
@@ -106,7 +110,10 @@ scenarios. The whole suite takes about 9 minutes.
 
 ### Writing scenarios
 
-Scenarios are lists of steps in `uitest.py`:
+Scenarios are lists of steps in `uitest.py`. A scenario with `firmware_app='SystemSettings'`
+(and optionally `setup`, a shell command run in its namespace first) starts that firmware app
+instead of a test app, and its keys go to it (see Firmware apps); the steps that read the
+display and the speech work the same.
 
 | Step | Meaning |
 |---|---|
@@ -304,12 +311,17 @@ phrase the UI sends it to `/tmp/audiostub.log` as `[TTS] member: "text"`:
   with fallback text, stream), and the stand-in logs the text of each.
 - `playFile` sounds are logged with their fallback text.
 - Engine tags such as `\pau=300\` are removed.
+- Before a call's `[TTS]` lines, and for the other audio calls (`stopQueue`, `queueIsEmpty`,
+  `switchVoice`, ...), a `[CALL] member prio=P flush=F` line gives its priority and interrupt
+  flag; a capture datagram gets `[CALL] capture kind=K flags=F`.
+- `createTtsBufferConnection`, `createPcmBufferConnection` and `createConnection` are answered
+  with the name they were given (no shared memory is created; see Firmware apps).
 
 **The device model decides whether stock firmware speaks.** On both firmwares
 `Capabilities::hasTTSAvailable()` is "model is not 5". The NLS eReader (model 5) is the one
 model the firmware treats as having no text-to-speech. On a stock eReader, `Displayer`
 never enables speech and the UI stays silent; that is what the `silence` scenario checks.
-Cellshock's `nls-speech` package adds speech to the eReader. `bread-app-run` preloads its
+Openbread's `nls-speech` package adds speech to the eReader. `bread-app-run` preloads its
 adapter into Bread apps. The adapter hooks the firmware's speech points (`Prompt`,
 `MultipleValuePrompt`, `EditPrompt` keystrokes, `Displayer`), and sends what the UI says as
 datagrams to `/run/nls-audio/capture.sock`. The nls-audio worker then voices it with eSpeak
@@ -364,6 +376,78 @@ The model also decides whether the UI speaks (see Speech below).
   service crashes, which the UI doesn't need.
 - **Never a zeroed one**: it parses as "Unknown Model", which has no braille display, so
   nothing is ever drawn.
+
+## Firmware apps
+
+The firmware's own apps (`SystemSettings`, `appmenu`, `filemanager`, `bookreader`, ...) run
+here too, for comparing what the firmware says with what a speech package says. A **walk**
+(`WALKS` in `uitest.py`) names an app and a list of steps (key names, `('type', text)`,
+`('sleep', s)`), and optionally a `setup` shell command run first in the app's namespace (each
+namespace has its own empty `/mnt/user`, so files the app should see are made there):
+
+```sh
+./uitest.py --fw 3.1.0 --record settings-speech --model 1       # the firmware's own speech
+./uitest.py --fw 3.1.0,3.0.1 --record filemanager-edit --nls-speech   # with nls-speech's adapter
+```
+
+`--record` prints and writes a transcript to `work/out/walk-WALK-FW-VARIANT.txt`. For the start
+and each step it gives the display once the UI has settled, then every audio call in order:
+
+```
+3 space+dots1345: display 'new folder ⣏⢀⣹'
+  call playMixed prio=3 flush=1
+  say  playMixed 'new folder'
+```
+
+`call` lines carry the call's priority and interrupt flag (`flush=0` is queued after what is
+being said), or, for nls-speech, the capture datagram's kind and flags. Without `--model`, a
+walk runs as the configured EEPROM's model (2.6.0: the Chameleon). Model 1 speaks with the
+firmware's own text-to-speech; model 5 is the NLS eReader, which is silent unless
+`--nls-speech` preloads the adapter (from `scripts/fetch-nls-speech.sh`).
+
+`--nls-stack DIR` runs the whole speech stack from packages instead: DIR holds the
+`nls-audio` and `nls-speech` `.ipk` files. Both adapters are preloaded into the services and
+the app as nls-audio's S62apps wrapper does, the packages' keymap additions are applied to the
+chroot's keymaps (stock copies kept as `.stock`), and the real nls-audio worker runs on
+`/run/nls-worker/capture.sock`, with nls-speech's `normalize` as its synthesizer. Its phrases
+appear as `say  worker '...'` lines, and a phrase cut off by another as `say  cut '...'`. To try another build
+of the adapter, set `UITEST_STACK_ADAPTER` to its path.
+
+```sh
+./uitest.py --fw 3.1.0 --model 5 --record bookreader-aloud --nls-stack DIR
+```
+
+The book walks delete the test book's saved position first, so each run starts at the top.
+
+How an app is run (`Sim.start_firmware_app`):
+
+- It starts in the foreground, without `DAEMONIZE_APPS` (an app takes it as set whatever its
+  value): `bread-ns.sh` keeps the braille capture's reader only while its command runs, and an
+  app that forked away from it dies writing to the display. With `--nls-speech` it gets the
+  adapter in `LD_PRELOAD` and the capture variables, as nls-audio's S62apps wrapper sets them.
+- Once it registers with baker (`Registered app NAME from :1.N` in baker's log), baker gives it
+  the focus (`requestFocusChange` on `/activity_mngr`, with its app id), so that it draws and
+  speaks as on the device. Keys go straight to its bus name (`to=:1.N`).
+- Registering the main menu makes baker start the terminal, the book reader and NFB NewsLine in
+  the background; the main menu's id is the one whose focus change reaches it. The firmware's
+  terminal takes `com.humanware.app.terminal`, the test apps' name, so after a walk every
+  firmware app in the chroot is stopped. baker restarts an app that leaves without closing, so
+  they are killed until they stay gone.
+
+What runs:
+
+| App | 3.1.0 | 3.0.1 | 2.6.0 |
+|---|---|---|---|
+| `SystemSettings`, `appmenu`, `filemanager` | yes | yes | yes |
+| `bookreader` as a speaking model | no | (no speech) | no |
+| `bookreader` as the NLS eReader | yes | yes | n/a |
+
+A speaking firmware's book reader sets up read-aloud when it starts: it asks the audio server
+for a TTS buffer connection and maps the shared memory the server creates for it (a Boost
+interprocess segment). `audiostub` answers with a name but creates no segment, so the book
+reader crashes in `TextPlaybackManager::initialize`. As the NLS eReader (no text-to-speech) it
+does not, so its document speech with nls-speech can be recorded; the `document-speech`
+scenario has the firmware's own speech for a document.
 
 ## Firmware message ids
 
@@ -426,4 +510,4 @@ first frame is the handler itself, so catch the signal in gdb instead.
 
 ## License
 
-MIT, like cellshock. See [LICENSE](LICENSE).
+MIT, like Leaven and the Bread SDK. See [LICENSE](LICENSE).

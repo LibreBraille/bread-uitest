@@ -2,7 +2,8 @@
 #
 # Settings come from local.conf in the repository root (gitignored): plain
 # KEY=VALUE lines, no shell code, because uitest.py reads the same file.
-#   CELLSHOCK=/path/to/cellshock      checkout providing the runtime and bread-boot
+#   LEAVEN=/path/to/leaven            Leaven checkout providing bread-boot
+#   BREAD_SDK=/path/to/bread-sdk      bread-sdk checkout providing the runtime
 #   FIRMWARES="3.1.0 3.0.1 2.6.0"           firmware versions to test
 #   CHROOT_3_1_0=/path/to/chroot      per-version chroot (default work/chroot/VERSION)
 #   EEPROM=/path/to/eeprom.bin        device EEPROM image (optional; see README)
@@ -31,10 +32,14 @@ mkdir -p "$OUT"
 
 die() { echo "error: $*" >&2; exit 1; }
 
-require_cellshock() {
-  [ -n "${CELLSHOCK:-}" ] || die "set CELLSHOCK in local.conf to a cellshock checkout"
-  [ -f "$CELLSHOCK/runtime/bread-app-runtime/source/native_runtime.cpp" ] ||
-    die "$CELLSHOCK does not look like a cellshock checkout"
+require_leaven() {
+  [ -n "${LEAVEN:-}" ] || die "set LEAVEN in local.conf to a Leaven checkout"
+  [ -f "$LEAVEN/src/boot/bread-boot" ] || die "$LEAVEN does not look like a Leaven checkout"
+}
+require_bread_sdk() {
+  [ -n "${BREAD_SDK:-}" ] || die "set BREAD_SDK in local.conf to a bread-sdk checkout"
+  [ -f "$BREAD_SDK/runtime/source/native_runtime.cpp" ] ||
+    die "$BREAD_SDK does not look like a bread-sdk checkout"
 }
 
 chroot_for() {  # VERSION -> chroot directory

@@ -120,6 +120,19 @@ static void speech(DBusMessage *m, const char *member) {
         }
     } while (dbus_message_iter_next(&it));
 }
+/* [CALL] member prio=P flush=F: the first int32 and the first boolean argument, if any. */
+static void call_line(DBusMessage *m, const char *member) {
+    char prio[16] = "-", flush[8] = "-"; DBusMessageIter it;
+    if (dbus_message_iter_init(m, &it)) do {
+        int t = dbus_message_iter_get_arg_type(&it);
+        if (t == DBUS_TYPE_INT32 && prio[0] == '-') {
+            dbus_int32_t v; dbus_message_iter_get_basic(&it, &v); snprintf(prio, sizeof prio, "%d", (int)v);
+        } else if (t == DBUS_TYPE_BOOLEAN && flush[0] == '-') {
+            dbus_bool_t v; dbus_message_iter_get_basic(&it, &v); snprintf(flush, sizeof flush, "%d", v ? 1 : 0);
+        }
+    } while (dbus_message_iter_next(&it));
+    flockfile(stderr); fprintf(stderr, "[CALL] %s prio=%s flush=%s\n", member, prio, flush); fflush(stderr); funlockfile(stderr);
+}
 static DBusHandlerResult handler(DBusConnection *c, DBusMessage *m, void *u) {
     (void)u;
     if (dbus_message_get_type(m) != DBUS_MESSAGE_TYPE_METHOD_CALL) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
@@ -135,10 +148,23 @@ static DBusHandlerResult handler(DBusConnection *c, DBusMessage *m, void *u) {
             dbus_message_iter_get_basic(&it, &tone);
         fprintf(stderr, "[SOUND] beep %d\n", (int)tone); fflush(stderr);
     }
+    if (member && strcmp(member, "hasActiveOutput") && strcmp(member, "isStreaming") &&
+        strcmp(member, "isRecording") && strcmp(member, "isHeadsetUsed") &&
+        strcmp(member, "isUsingBluetoothAudio") && strcmp(member, "Introspect")) call_line(m, member);
     DBusMessage *reply = dbus_message_new_method_return(m);
     if (member && (listed(TRUE_ANSWERS, member) || listed(FALSE_ANSWERS, member))) {
         dbus_bool_t v = listed(TRUE_ANSWERS, member);
         dbus_message_append_args(reply, DBUS_TYPE_BOOLEAN, &v, DBUS_TYPE_INVALID);
+    } else if (member && (!strcmp(member, "createTtsBufferConnection") || !strcmp(member, "createPcmBufferConnection") ||
+                          !strcmp(member, "createConnection"))) {
+        /* The client deserializes a string (the connection's name): answer with the first
+         * string it sent, so that an app that sets up read-aloud at start-up (3.1's book reader)
+         * starts. No audio is ever read from the connection. */
+        const char *name = "stub"; DBusMessageIter it;
+        if (dbus_message_iter_init(m, &it)) do if (dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRING) {
+            dbus_message_iter_get_basic(&it, &name); break;
+        } while (dbus_message_iter_next(&it));
+        dbus_message_append_args(reply, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID);
     } else if (member && (!strcmp(member, "playTTS") || !strcmp(member, "playBatchTTS") ||
                           !strcmp(member, "playBatchTTSWithMixedSpelling") || !strcmp(member, "playMixed") ||
                           !strcmp(member, "playFile") || !strcmp(member, "streamFile"))) {
@@ -177,7 +203,7 @@ static void *capture(void *unused) {
         if (n < 0) continue;
         if (n >= 12 && !memcmp(packet, "NLA1", 4)) {
             char member[16]; snprintf(member, sizeof member, "capture%u", packet[4]);
-            flockfile(stderr); say(member, (const char *)packet + 12, (size_t)n - 12); funlockfile(stderr);
+            flockfile(stderr); fprintf(stderr, "[CALL] capture kind=%u flags=%u\n", packet[4], packet[5]); say(member, (const char *)packet + 12, (size_t)n - 12); funlockfile(stderr);
             continue;
         }
         char out[4 * sizeof packet + 1]; size_t k = 0;
