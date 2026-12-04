@@ -403,6 +403,20 @@ walk runs as the configured EEPROM's model (2.6.0: the Chameleon). Model 1 speak
 firmware's own text-to-speech; model 5 is the NLS eReader, which is silent unless
 `--nls-speech` preloads the adapter (from `scripts/fetch-nls-speech.sh`).
 
+`--nls-stack DIR` runs the whole speech stack from packages instead: DIR holds the
+`nls-audio` and `nls-speech` `.ipk` files. Both adapters are preloaded into the services and
+the app as nls-audio's S62apps wrapper does, the packages' keymap additions are applied to the
+chroot's keymaps (stock copies kept as `.stock`), and the real nls-audio worker runs on
+`/run/nls-worker/capture.sock`, with nls-speech's `normalize` as its synthesizer. Its phrases
+appear as `say  worker '...'` lines, and a phrase cut off by another as `say  cut '...'`. To try another build
+of the adapter, set `UITEST_STACK_ADAPTER` to its path.
+
+```sh
+./uitest.py --fw 3.1.0 --model 5 --record bookreader-aloud --nls-stack DIR
+```
+
+The book walks delete the test book's saved position first, so each run starts at the top.
+
 How an app is run (`Sim.start_firmware_app`):
 
 - It starts in the foreground, without `DAEMONIZE_APPS` (an app takes it as set whatever its
